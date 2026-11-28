@@ -180,7 +180,55 @@
       salvar();
     }
     vigiarContatos();
+    vigiarJanelaZap();
     if (!entregou) prepararBaloes();
+  }
+
+  // ---------- janelinha do WhatsApp Lead aberta: o chat sai da frente ----------
+  // No celular a janelinha nativa do ImobiBrasil (.chat_window) ocupa a largura da tela e o botão
+  // de enviar dela fica no canto direito, bem embaixo do botão do chat. Enquanto ela estiver
+  // aberta, o botão e o balão do chat somem; quando ela fecha, voltam sozinhos.
+  function janelaZapAberta(j) {
+    if (!j) return false;
+    var st = getComputedStyle(j);
+    if (st.display === "none" || st.visibility === "hidden" || Number(st.opacity) < 0.05) return false;
+    var r = j.getBoundingClientRect();
+    return r.width > 0 && r.height > 0;
+  }
+  function vigiarJanelaZap() {
+    var janela = null, vigia = null, pendente = false;
+    function conferir() {
+      pendente = false;
+      if (!janela || !janela.isConnected) janela = document.querySelector(".chat_window");
+      tela.classList.toggle("zap-aberto", janelaZapAberta(janela));
+    }
+    function agendar() {
+      if (pendente) return;
+      pendente = true;
+      (window.requestAnimationFrame || setTimeout)(conferir);
+    }
+    function observar() {
+      janela = document.querySelector(".chat_window");
+      if (!janela || !window.MutationObserver) return false;
+      if (vigia) vigia.disconnect();
+      vigia = new MutationObserver(agendar);
+      vigia.observe(janela, { attributes: true, attributeFilter: ["style", "class", "hidden"] });
+      conferir();
+      return true;
+    }
+    if (!observar() && window.MutationObserver) {
+      // a janelinha pode ser montada depois: espera ela aparecer na página
+      var espera = new MutationObserver(function () {
+        if (observar()) espera.disconnect();
+      });
+      espera.observe(document.body, { childList: true, subtree: true });
+    }
+    // reserva: o fadeIn/fadeOut do jQuery dura uns 200 ms, e há sites que abrem a janelinha por classe no pai
+    document.addEventListener("click", function () {
+      setTimeout(agendar, 60);
+      setTimeout(agendar, 450);
+    }, true);
+    window.addEventListener("resize", agendar);
   }
 
   // ---------- abrir e fechar ----------
@@ -1846,6 +1894,8 @@
       ".estreita .painel{inset:0;width:100%;height:100%;border-radius:0;padding-bottom:env(safe-area-inset-bottom)}" +
       ".estreita .entrada textarea,.estreita .ficha input,.estreita .ficha select,.estreita .ficha textarea{font-size:16px!important}" +
       ".estreita .lancador{bottom:22px;" + lado + ":16px}" +
+      // janelinha do WhatsApp Lead aberta: o botão e o balão do chat não ficam por cima do "enviar" dela
+      ".zap-aberto .lancador,.zap-aberto .dica{display:none!important}" +
       ".estreita .guia{bottom:100px}" +
       ".estreita .dica{" + lado + ":16px;bottom:104px;max-width:min(300px,calc(100% - 32px));border-" + lado + ":0;border-bottom:4px solid " + c + "}" +
       ".estreita .dica::after{bottom:-14px;" + lado + ":26px;border-color:transparent;border-top-color:" + c + "}" +

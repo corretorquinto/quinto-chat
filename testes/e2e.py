@@ -712,10 +712,35 @@ async def cenario_conversa_longa(nav):
     await pg.context.close()
 
 
+async def cenario_janela_zap(nav):
+    print("\n[janelinha do WhatsApp] Janelinha do WhatsApp Lead no celular: o chat sai da frente do enviar")
+    pg = await nova_pagina(nav, 375, 700)
+    await pg.goto(BASE + "/imovel/4383031/apartamento-venda-niteroi-rj-santa-rosa")
+    await pg.wait_for_timeout(500)
+    # como no site real no celular: janelinha na largura da tela, com o enviar no canto inferior direito
+    await pg.add_style_tag(content=".chat_window{left:0!important;right:0!important;bottom:0!important;height:150px;z-index:10001!important}"
+                           "#frmAPPWhats_btnsend{position:absolute;right:18px;bottom:24px;width:56px;height:56px}")
+    lanc = pg.locator("#quinto-chat .lancador")
+    confere(await lanc.is_visible(), "botão do chat visível antes de abrir o WhatsApp")
+    await pg.locator("#btwhatsapp").click()
+    await pg.wait_for_timeout(300)
+    confere(not await lanc.is_visible(), "com a janelinha do WhatsApp aberta, o botão do chat some")
+    frente = await pg.evaluate("(()=>{const b=document.getElementById('frmAPPWhats_btnsend').getBoundingClientRect(); const e=document.elementFromPoint(b.left+b.width/2,b.top+b.height/2); return e&&e.id})()")
+    confere(frente == "frmAPPWhats_btnsend", f"o enviar do WhatsApp fica livre para o toque ({frente})")
+    await pg.locator("#frmAPPWhats [name=nome]").fill("Rita Lima")
+    await pg.locator("#frmAPPWhats [name=telefone]").fill("(21) 97777-5555")
+    await pg.locator("#frmAPPWhats_btnsend").click()
+    await pg.wait_for_timeout(600)
+    confere(not await pg.locator(".chat_window").is_visible(), "a janelinha fecha depois de enviar")
+    confere(await lanc.is_visible(), "o botão do chat volta quando a janelinha fecha")
+    confere(not pg.erros, f"sem erros de JavaScript {pg.erros}")
+    await pg.context.close()
+
+
 async def main():
     async with async_playwright() as p:
         nav = await p.chromium.launch(executable_path="/usr/bin/google-chrome", args=["--no-sandbox"])
-        for c in (cenario_busca, cenario_imovel, cenario_venda_e_whatsapp, cenario_tag, cenario_baloes, cenario_conversa_longa, cenario_v12, cenario_v13, cenario_pagina_larga, cenario_v15, cenario_sem_mic):
+        for c in (cenario_busca, cenario_imovel, cenario_venda_e_whatsapp, cenario_tag, cenario_baloes, cenario_conversa_longa, cenario_v12, cenario_v13, cenario_pagina_larga, cenario_v15, cenario_sem_mic, cenario_janela_zap):
             try:
                 await c(nav)
             except Exception as e:  # noqa: BLE001
