@@ -1,9 +1,17 @@
 name: Atualizar catálogo do chat
 
+# A cada 3 horas: lê o feed XML e o site inteiro, grava catalogo/catalogo.json e catalogo/site.json
+# no GitHub e publica na Cloudflare Pages (https://quinto-chat.pages.dev), de onde o chat lê.
+#
+# O widget publicado NÃO muda aqui: este robô republica o widget que já está no ar e troca só o
+# catálogo. Versão nova do widget só vai ao ar pelo "Publicar o chat" (modo publicar).
+#
+# Precisa do secret CLOUDFLARE_API_TOKEN (Settings > Secrets and variables > Actions).
+
 on:
   schedule:
     - cron: "17 */3 * * *"   # a cada 3 horas
-  workflow_dispatch: {}       # botão "Run workflow" para rodar na hora
+  workflow_dispatch: {}       # botão "Run workflow" para rodar na hora (sempre publica)
 
 permissions:
   contents: write
@@ -11,6 +19,9 @@ permissions:
 concurrency:
   group: catalogo
   cancel-in-progress: false
+
+env:
+  CLOUDFLARE_ACCOUNT_ID: 76b8cc15300844829fa6e17f1691ff39
 
 jobs:
   atualizar:
@@ -22,20 +33,61 @@ jobs:
         with:
           python-version: "3.12"
 
-      - name: Gerar catalogo.json a partir do feed
+      - name: Gerar o catálogo a partir do feed e do site
         env:
           FEED_URL: ${{ secrets.FEED_URL }}
         run: python catalogo/gerar_catalogo.py --saida catalogo/catalogo.json
 
-      - name: Publicar se mudou
+      - name: Guardar no GitHub se mudou
+        id: guardar
         run: |
           git config user.name "quinto-chat-bot"
           git config user.email "actions@users.noreply.github.com"
-          git add catalogo/catalogo.json
+          git add catalogo/catalogo.json catalogo/site.json 2>/dev/null || git add catalogo/catalogo.json
           if git diff --cached --quiet; then
             echo "Catálogo sem mudanças."
             git reset -q
+            echo "mudou=false" >> "$GITHUB_OUTPUT"
           else
             git commit -m "Catálogo atualizado"
             git push
+            echo "mudou=true" >> "$GITHUB_OUTPUT"
           fi
+
+      - name: Conferir se a Cloudflare está com o catálogo atual
+        id: conferir
+        run: |
+          LOCAL=$(python -c "import json;print(json.load(open('catalogo/catalogo.json')).get('gerado_em',''))")
+          NO_AR=$(curl -sf https://quinto-chat.pages.dev/catalogo/catalogo.json | python -c "import json,sys;print(json.load(sys.stdin).get('gerado_em',''))" 2>/dev/null || echo "")
+          SITE_NO_AR=$(curl -sfo /dev/null -w "%{http_code}" https://quinto-chat.pages.dev/catalogo/site.json || echo "000")
+          echo "no GitHub: $LOCAL | na Cloudflare: $NO_AR | site.json: $SITE_NO_AR"
+          if [ "${{ steps.guardar.outputs.mudou }}" = "true" ] || [ "${{ github.event_name }}" = "workflow_dispatch" ] || [ "$LOCAL" != "$NO_AR" ] || [ "$SITE_NO_AR" != "200" ]; then
+            echo "publicar=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "publicar=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Montar a pasta publicada (widget que já está no ar + catálogo novo)
+        if: steps.conferir.outputs.publicar == 'true'
+        run: |
+          mkdir -p publicar/widget publicar/catalogo
+          if curl -sf https://quinto-chat.pages.dev/widget/quinto-chat.js -o publicar/widget/quinto-chat.js; then
+            curl -sf https://quinto-chat.pages.dev/widget/demo.html -o publicar/widget/demo.html || cp widget/demo.html publicar/widget/
+          else
+            echo "Widget no ar não encontrado: usa o do repositório"
+            cp widget/quinto-chat.js widget/demo.html publicar/widget/
+          fi
+          cp catalogo/catalogo.json publicar/catalogo/
+          [ -f catalogo/site.json ] && cp catalogo/site.json publicar/catalogo/
+          cp cloudflare/_headers publicar/_headers
+
+      - uses: actions/setup-node@v4
+        if: steps.conferir.outputs.publicar == 'true'
+        with:
+          node-version: "22"
+
+      - name: Publicar na Cloudflare Pages
+        if: steps.conferir.outputs.publicar == 'true'
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+        run: npx --yes wrangler@4 pages deploy publicar --project-name=quinto-chat --branch=main --commit-dirty=true
