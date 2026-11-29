@@ -1,0 +1,98 @@
+name: Publicar o chat
+
+# Publica o Worker (servidor do chat) e o widget na Cloudflare.
+#
+#   Ao enviar arquivos para worker/ ou widget/: modo TESTE, automático. Nada muda no site:
+#     - Worker: duas versões de teste, com endereço próprio
+#         https://luna-quinto-imoveis-chat.corretor-quintobrb.workers.dev  (forte = Luna com mais raciocínio)
+#         https://sol-quinto-imoveis-chat.corretor-quintobrb.workers.dev   (forte = Sol)
+#     - Widget: https://teste.quinto-chat.pages.dev/widget/quinto-chat.js
+#
+#   Actions > Publicar o chat > Run workflow > modo "publicar": coloca no ar no site.
+#
+# Precisa do secret CLOUDFLARE_API_TOKEN (Settings > Secrets and variables > Actions).
+# A chave da OpenAI continua guardada só na Cloudflare (secret OPENAI_API_KEY do Worker).
+
+on:
+  push:
+    branches: [main]
+    paths: ["worker/**", "widget/**"]
+  workflow_dispatch:
+    inputs:
+      modo:
+        description: "teste = versões de teste (o site não muda) | publicar = coloca no ar"
+        type: choice
+        options: [teste, publicar]
+        default: teste
+
+concurrency:
+  group: publicar-chat
+  cancel-in-progress: false
+
+env:
+  CLOUDFLARE_ACCOUNT_ID: 76b8cc15300844829fa6e17f1691ff39
+  CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+
+jobs:
+  testes:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - name: Testes automáticos do Worker
+        run: node --test testes/worker.test.mjs testes/super.test.mjs
+
+  teste:
+    needs: testes
+    if: github.event_name == 'push' || inputs.modo == 'teste'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - name: Instalar o wrangler
+        working-directory: worker
+        run: npm ci || npm install
+      - name: Versão de teste do Worker (modelo forte = Luna)
+        working-directory: worker
+        run: |
+          npx wrangler versions upload --preview-alias luna --tag luna --message "teste - forte Luna" --var OPENAI_MODELO_FORTE:gpt-6-luna
+      - name: Versão de teste do Worker (modelo forte = Sol)
+        working-directory: worker
+        run: |
+          npx wrangler versions upload --preview-alias sol --tag sol --message "teste - forte Sol" --var OPENAI_MODELO_FORTE:gpt-6-sol
+      - name: Widget de teste (https://teste.quinto-chat.pages.dev)
+        run: |
+          mkdir -p dist/widget dist/catalogo
+          cp widget/quinto-chat.js widget/demo.html dist/widget/
+          cp catalogo/catalogo.json dist/catalogo/
+          [ -f catalogo/site.json ] && cp catalogo/site.json dist/catalogo/
+          cp cloudflare/_headers dist/_headers
+          npx --yes wrangler@4 pages deploy dist --project-name quinto-chat --branch teste --commit-dirty=true
+
+  publicar:
+    needs: testes
+    if: github.event_name == 'workflow_dispatch' && inputs.modo == 'publicar'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - name: Instalar o wrangler
+        working-directory: worker
+        run: npm ci || npm install
+      - name: Publicar o Worker
+        working-directory: worker
+        run: npx wrangler deploy --message "publicado pelo GitHub"
+      - name: Publicar o widget (com o catálogo atual)
+        run: |
+          mkdir -p dist/widget dist/catalogo
+          cp widget/quinto-chat.js widget/demo.html dist/widget/
+          cp catalogo/catalogo.json dist/catalogo/
+          [ -f catalogo/site.json ] && cp catalogo/site.json dist/catalogo/
+          cp cloudflare/_headers dist/_headers
+          npx --yes wrangler@4 pages deploy dist --project-name quinto-chat --branch main --commit-dirty=true
