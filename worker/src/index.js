@@ -34,15 +34,18 @@ import {
 import { lerImovelAoVivo, juntarComAoVivo } from "./aovivo.js";
 import { prefillBusca, prefillVenda, mensagemImovel, completarFicha } from "./fichas.js";
 import { chamarModelo, provedoresConfigurados } from "./provedores.js";
+import { buscarNoSite, lerPaginaDoSite, carregarTextos, juntarTextos, urlDosTextos } from "./site.js";
+import { escolherNivel, cfgDoNivel } from "./roteador.js";
 
 const MAX_MENSAGENS = 16; // histórico enviado ao modelo
 const MAX_CARACTERES = 800; // por mensagem do visitante
-const MAX_VOLTAS = 4; // chamadas ao modelo por pergunta (busca + resposta)
+const VERSAO = "3.0";
+const MAX_VOLTAS = 4; // chamadas ao modelo por pergunta (ex.: consultar o site + ler a página + responder)
 const MAX_CARTOES = 4;
-const LIMITE = { janelaMs: 10 * 60 * 1000, mensagens: 20 }; // por IP, a cada 10 minutos
-const LIMITE_DIA = { janelaMs: 24 * 60 * 60 * 1000, mensagens: 40 }; // por IP, por dia
-const LIMITE_CONVERSA = 15; // mensagens do visitante por visita; depois disso, só o corretor
-const EMPURRAO_EM = [6, 11]; // nessas mensagens, sem contato ainda, o agente oferece o corretor
+const LIMITE = { janelaMs: 10 * 60 * 1000, mensagens: 30 }; // por IP, a cada 10 minutos
+const LIMITE_DIA = { janelaMs: 24 * 60 * 60 * 1000, mensagens: 100 }; // por IP, por dia
+const LIMITE_CONVERSA = 30; // mensagens do visitante por conversa; depois disso, só o corretor
+const LEMBRETES_EM = [10, 15]; // nessas mensagens, sem contato ainda, o agente é lembrado de AVALIAR se é hora de oferecer o corretor
 
 const visitas = new Map();
 
@@ -100,11 +103,21 @@ const FERRAMENTAS = [
   {
     name: "consultar_site",
     description:
-      "Procura nas páginas e nos artigos do blog do site quintoimoveis.com.br (bairros e ruas de Niterói, preços por região, financiamento, documentação, como comprar ou vender, o corretor). Retorna título, link e resumo das páginas que tratam do assunto. Use para qualquer pergunta que não seja sobre um imóvel específico do catálogo.",
+      "Procura em TODO o texto das páginas e dos artigos do site quintoimoveis.com.br (bairros e ruas de Niterói, preço do m², financiamento, FGTS, ITBI, documentação, permuta, como comprar ou vender, o corretor). Retorna, de cada página que trata do assunto, o título, o link e os trechos que falam dele. Use para qualquer pergunta que não seja sobre um imóvel específico do catálogo.",
     input_schema: {
       type: "object",
-      properties: { termos: { type: "string", description: "Palavras do assunto, ex.: 'Rua Mariz e Barros preço' ou 'imóvel de inventário'" } },
+      properties: { termos: { type: "string", description: "Palavras do assunto, ex.: 'alíquota ITBI Niterói', 'Rua Mariz e Barros preço', 'escolas Icaraí família'" } },
       required: ["termos"],
+    },
+  },
+  {
+    name: "ler_pagina",
+    description:
+      "Lê por inteiro uma página do site quintoimoveis.com.br (artigo do blog, página de bairro ou institucional). Use quando os trechos de consultar_site não responderem a pergunta por completo, ou quando o visitante citar uma página ou artigo do site. Não serve para imóveis (use detalhes_imovel).",
+    input_schema: {
+      type: "object",
+      properties: { url: { type: "string", description: "Endereço da página, ex.: https://www.quintoimoveis.com.br/noticias/..." } },
+      required: ["url"],
     },
   },
   {
@@ -141,6 +154,10 @@ const FERRAMENTAS = [
         caracteristicas: {
           type: "string",
           description: "Outros desejos citados: varanda, andar alto, vista, aceita pet, perto de escola etc.",
+        },
+        avisar_novos: {
+          type: "boolean",
+          description: "true se o visitante aceitou receber novos imóveis com este perfil quando entrarem (deixa a caixa já marcada na ficha)",
         },
       },
     },
@@ -183,6 +200,10 @@ const FERRAMENTAS = [
           type: "string",
           description: "Uma ou duas frases, em primeira pessoa, com o que o visitante quer saber ou propor. Ex.: 'Posso visitar no sábado de manhã. Queria saber se aceita financiamento.'",
         },
+        perfil: {
+          type: "string",
+          description: "O que o visitante contou que procura, em uma linha e em primeira pessoa (tipo, bairros, quartos, vagas, faixa de valor, pagamento, prazo). Ex.: 'Apartamento de 3 quartos em Icaraí ou Santa Rosa, até R$ 900.000, com financiamento, para os próximos 3 meses.' Só o que ele disse; vazio se não contou.",
+        },
       },
       required: ["codigo", "interesse"],
     },
@@ -217,8 +238,8 @@ const ACAO_PADRAO_WHATSAPP = (env) => ({
 // wrangler.toml) com o mesmo nome substitui o valor daqui. As CHAVES nunca ficam aqui:
 // são cadastradas como "Secret" (ex.: OPENAI_API_KEY, ANTHROPIC_API_KEY).
 export const PADROES = {
-  ORIGENS_PERMITIDAS: "https://www.quintoimoveis.com.br,https://quintoimoveis.com.br,https://corretorquinto.github.io",
-  CATALOGO_URL: "https://corretorquinto.github.io/quinto-chat/catalogo/catalogo.json",
+  ORIGENS_PERMITIDAS: "https://www.quintoimoveis.com.br,https://quintoimoveis.com.br,https://quinto-chat.pages.dev,https://corretorquinto.github.io",
+  CATALOGO_URL: "https://quinto-chat.pages.dev/catalogo/catalogo.json",
   WHATSAPP: "5521981036246",
   PROVEDOR_ATIVO: "OPENAI",
   PROVEDOR_RESERVA: "",
@@ -259,12 +280,13 @@ export default {
         provedor: p.nome,
         modelo: p.modelo || null,
         pronto: !p.erro,
+        ...(p.formato === "openai" && p.esforco ? { raciocinio: p.esforco } : {}),
         ...(p.erro ? { problema: p.erro } : {}),
       }));
       try {
         const cat = await carregarCatalogo(env.CATALOGO_URL);
         return json(
-          { ok: true, imoveis: cat.imoveis.length, ...(cat.fontes ? { fontes: cat.fontes } : {}), paginas_do_site: (cat.paginas || []).length, ...(cat.historico_desde ? { historico_desde: cat.historico_desde, sairam: (cat.sairam || []).length } : {}), gerado_em: cat.gerado_em, provedores },
+          { ok: true, versao: VERSAO, imoveis: cat.imoveis.length, ...(cat.fontes ? { fontes: cat.fontes } : {}), paginas_do_site: (cat.paginas || []).length, ...(cat.historico_desde ? { historico_desde: cat.historico_desde, sairam: (cat.sairam || []).length } : {}), gerado_em: cat.gerado_em, provedores },
           200,
           cors
         );
@@ -306,7 +328,8 @@ export default {
 
     try {
       const fichas = [].concat(corpo?.fichas || []).filter((f) => FICHAS_VALIDAS.includes(f));
-      const resultado = await atender(env, mensagens, corpo?.pagina || {}, { rodada, contato: corpo?.contato === true, fichas });
+      const voltouHoras = Math.max(0, Math.min(24 * 60, Number(corpo?.voltou_horas) || 0));
+      const resultado = await atender(env, mensagens, corpo?.pagina || {}, { rodada, contato: corpo?.contato === true, fichas, voltouHoras, diag: corpo?.diag === true });
       return json(resultado, 200, cors);
     } catch (e) {
       console.log("erro_atendimento", String(e?.message || e).slice(0, 300));
@@ -328,7 +351,10 @@ export default {
 const FERRAMENTAS_NEUTRAS = FERRAMENTAS.map((f) => ({ nome: f.name, descricao: f.description, parametros: f.input_schema }));
 
 export async function atender(env, mensagens, pagina, conversaInfo = {}) {
-  const catalogo = await carregarCatalogo(env.CATALOGO_URL);
+  const inicio = Date.now();
+  const [catalogo, textos] = await Promise.all([carregarCatalogo(env.CATALOGO_URL), carregarTextos(urlDosTextos(env))]);
+  // textos completos (site.json): páginas inteiras do site e descrições longas dos imóveis
+  const site = juntarTextos(catalogo, textos);
   let imoveis = catalogo.imoveis;
   // Na página de um imóvel, lê a página na hora: dados atualizados, mesmo de um imóvel recém-cadastrado
   const doCatalogo = acharPorUrl(imoveis, pagina.url);
@@ -346,15 +372,18 @@ export async function atender(env, mensagens, pagina, conversaInfo = {}) {
     variavel: contextoDaPagina(pagina, imovelDaPagina, conversaInfo),
   };
 
+  // Modelo rápido para perguntas diretas; modelo forte para comparar, orientar e argumentar
+  const nivel = escolherNivel(mensagens, env);
   // Tenta o provedor ativo; se falhar, o de reserva (quando configurado)
-  const provedores = provedoresConfigurados(env);
+  const provedores = provedoresConfigurados(env).map((c) => cfgDoNivel(c, nivel.nivel, env));
   let ultimoErro = new Error("nenhum provedor configurado");
   for (const cfg of provedores) {
     try {
-      const r = await conversar(cfg, sistema, mensagens, imoveis, env, imovelDaPagina, catalogo);
-      // Registro sem conteúdo da conversa (LGPD): provedor, ferramentas e consumo de tokens
+      const r = await conversar(cfg, sistema, mensagens, imoveis, env, imovelDaPagina, catalogo, site);
+      const ms = Date.now() - inicio;
+      // Registro sem conteúdo da conversa (LGPD): provedor, modelo, ferramentas, tempo e consumo de tokens
       console.log(
-        JSON.stringify({ evento: "chat", provedor: cfg.nome, modelo: cfg.modelo, ferramentas: r.usadas, acao: r.acao ? r.acao.tipo : null, tokens: r.uso })
+        JSON.stringify({ evento: "chat", provedor: cfg.nome, modelo: cfg.modelo, nivel: nivel.nivel, motivo: nivel.motivo, esforco: cfg.esforco, ms, ferramentas: r.usadas, acao: r.acao ? r.acao.tipo : null, tokens: r.uso })
       );
       const cartoes = cartoesCitados(r.texto, imoveis, imovelDaPagina);
       const partes = separarLista(r.texto, cartoes);
@@ -366,6 +395,8 @@ export async function atender(env, mensagens, pagina, conversaInfo = {}) {
         ...(partes.antes !== r.texto ? { historico: r.texto } : {}),
         imoveis: cartoes,
         acao: r.acao,
+        // para os testes de comparação (o widget ignora): modelo usado, tempo e tokens
+        ...(conversaInfo.diag ? { meta: { nivel: nivel.nivel, motivo: nivel.motivo, modelo: cfg.modelo, esforco: cfg.esforco, ms, ferramentas: r.usadas, tokens: r.uso } } : {}),
       };
     } catch (e) {
       ultimoErro = e;
@@ -375,13 +406,14 @@ export async function atender(env, mensagens, pagina, conversaInfo = {}) {
   throw ultimoErro;
 }
 
-async function conversar(cfg, sistema, mensagens, imoveis, env, imovelDaPagina = null, catalogo = {}) {
+async function conversar(cfg, sistema, mensagens, imoveis, env, imovelDaPagina = null, catalogo = {}, site = null) {
   const conversa = mensagens.map((m) => ({ role: m.role, texto: m.content }));
   const contexto = {
     textoVisitante: mensagens.filter((m) => m.role === "user").map((m) => m.content).join("\n"),
     bairros: [...new Set(imoveis.map((i) => i.bairro).filter(Boolean))],
     imovelDaPagina,
-    paginas: catalogo.paginas || [],
+    paginas: (site && site.paginas) || catalogo.paginas || [],
+    descricoes: (site && site.descricoes) || {},
     sairam: catalogo.sairam || [],
     historicoDesde: catalogo.historico_desde || null,
   };
@@ -402,19 +434,24 @@ async function conversar(cfg, sistema, mensagens, imoveis, env, imovelDaPagina =
     uso.entrada += resp.uso.entrada;
     uso.cache += resp.uso.cache;
     uso.saida += resp.uso.saida;
+    if (resp.uso.raciocinio) uso.raciocinio = (uso.raciocinio || 0) + resp.uso.raciocinio;
+    if (resp.uso.esforco) uso.esforco = resp.uso.esforco;
 
     if (!resp.chamadas.length || ultima) {
       texto = resp.texto;
       break;
     }
 
-    conversa.push({ role: "assistant", texto: resp.texto, chamadas: resp.chamadas });
-    const resultados = resp.chamadas.map((p) => {
-      usadas.push(p.nome);
-      const saida = executarFerramenta(p.nome, p.args || {}, imoveis, env, contexto);
-      if (saida.acao) acao = saida.acao; // vale a última ação pedida
-      return { id: p.id, nome: p.nome, conteudo: JSON.stringify(saida.paraModelo) };
-    });
+    // "brutos": itens da Responses API (raciocínio incluído), devolvidos na próxima volta
+    conversa.push({ role: "assistant", texto: resp.texto, chamadas: resp.chamadas, ...(resp.brutos ? { brutos: resp.brutos } : {}) });
+    const resultados = await Promise.all(
+      resp.chamadas.map(async (p) => {
+        usadas.push(p.nome);
+        const saida = await executarFerramentaAsync(p.nome, p.args || {}, imoveis, env, contexto);
+        if (saida.acao) acao = saida.acao; // vale a última ação pedida
+        return { id: p.id, nome: p.nome, conteudo: JSON.stringify(saida.paraModelo) };
+      })
+    );
     conversa.push({ role: "ferramenta", resultados });
   }
 
@@ -425,12 +462,25 @@ async function conversar(cfg, sistema, mensagens, imoveis, env, imovelDaPagina =
 const AVISO_FICHA =
   "A ficha aparece logo abaixo da sua resposta, preenchida com o que o visitante contou. Diga, de forma natural e em uma ou duas frases, que ele só precisa conferir, completar o que faltar e tocar em Enviar (não descreva o que foi marcado na ficha); o site abre o formulário do Antônio já preenchido, e ele só digita o código de 4 números. Se quiser, lembre que ele pode tocar em \"Prefiro falar no WhatsApp\". Não escreva o número do WhatsApp e não use a expressão \"está na tela\".";
 
+// Ferramentas que precisam esperar a rede (ler uma página do site); as outras são instantâneas
+export async function executarFerramentaAsync(nome, entrada, imoveis, env, contexto = {}) {
+  if (nome === "ler_pagina") {
+    const r = await lerPaginaDoSite(contexto.paginas, entrada.url, env.SITE_DOMINIO || PADROES.SITE_DOMINIO);
+    return {
+      paraModelo: r.erro
+        ? { erro: r.erro }
+        : { ...r, aviso: "Responda com base neste texto, em poucas frases, e indique o link da página. Se a resposta não estiver aqui, diga que não encontrou essa informação no site e ofereça que o corretor Antônio Quinto verifique." },
+    };
+  }
+  return executarFerramenta(nome, entrada, imoveis, env, contexto);
+}
+
 export function executarFerramenta(nome, entrada, imoveis, env, contexto = {}) {
   if (nome === "buscar_imoveis") {
     const r = buscar(imoveis, entrada);
     if (r.total === 0) {
       r.dica =
-        "Nada no catálogo com esses critérios (o catálogo tem tudo o que está à venda no site agora). Diga isso com sinceridade e ofereça a busca personalizada: o Antônio procura no mercado (abrir_ficha_busca) ou o visitante fala direto no WhatsApp (encaminhar_whatsapp).";
+        "Nada no catálogo com esses critérios (o catálogo tem tudo o que está à venda no site agora). Diga isso com sinceridade e ofereça a busca personalizada: o Antônio procura no mercado (abrir_ficha_busca), ou o visitante fala direto no WhatsApp (encaminhar_whatsapp). Continue a conversa: pergunte se ele quer ver alternativas (bairro vizinho, outra faixa de valor ou outro tipo de imóvel) e, se quiser, busque de novo.";
     }
     return { paraModelo: r };
   }
@@ -439,20 +489,33 @@ export function executarFerramenta(nome, entrada, imoveis, env, contexto = {}) {
     r.registro_desde = contexto.historicoDesde || null;
     r.aviso = r.registro_desde
       ? `Saída do site significa vendido OU retirado pelo proprietário: não afirme que foi vendido. O registro começou em ${r.registro_desde}; antes disso não há informação.`
-      : "Ainda não há registro de imóveis que saíram do site. Diga isso e ofereça falar com o Antônio.";
+      : "Ainda não há registro de imóveis que saíram do site. Diga isso, ofereça opções parecidas que estão à venda e, se ele quiser confirmar, ofereça o Antônio.";
     return { paraModelo: r };
   }
   if (nome === "consultar_site") {
-    const resultados = consultarSite(contexto.paginas, entrada.termos);
+    const resultados = buscarNoSite(contexto.paginas, entrada.termos);
     return {
       paraModelo: resultados.length
-        ? { resultados, aviso: "Responda com base nesses resumos, em poucas frases, e indique o link da página para quem quiser ler mais. Não invente o que não estiver aqui." }
-        : { resultados: [], aviso: "Nenhuma página do site trata disso. Diga que não encontrou no site e ofereça levar a dúvida ao corretor Antônio Quinto (encaminhar_whatsapp)." },
+        ? {
+            resultados,
+            aviso:
+              "Responda com base nesses trechos, em poucas frases, e indique o link da página para quem quiser ler mais. Se os trechos não responderem por completo, leia a página mais promissora com ler_pagina antes de dizer que não encontrou. Não invente o que não estiver no site.",
+          }
+        : {
+            resultados: [],
+            aviso:
+              "Nenhuma página do site trata disso. Diga com naturalidade que não encontrou essa informação no site, mas que o corretor Antônio Quinto pode verificar para ele, e ofereça o contato (encaminhar_whatsapp ou a ficha adequada). Pode explicar em termos gerais o que for de conhecimento comum, sem inventar números, regras ou dados do mercado.",
+          },
     };
   }
   if (nome === "detalhes_imovel") {
     const i = acharPorCodigo(imoveis, entrada.codigo);
-    return { paraModelo: i ? detalhes(i) : { erro: `Imóvel ${entrada.codigo} não encontrado no catálogo atual.` } };
+    if (!i) return { paraModelo: { erro: `Imóvel ${entrada.codigo} não encontrado no catálogo atual.` } };
+    const d = detalhes(i);
+    // descrição inteira do anúncio (o catálogo guarda só o começo das longas)
+    const completa = contexto.descricoes && (contexto.descricoes[String(i.id)] || contexto.descricoes[String(i.codigo)]);
+    if (completa && !i.lido_agora) d.descricao = completa;
+    return { paraModelo: d };
   }
   if (nome === "abrir_ficha_busca") {
     const e = completarFicha("busca", entrada, contexto.textoVisitante, contexto.bairros);
@@ -482,7 +545,7 @@ export function executarFerramenta(nome, entrada, imoveis, env, contexto = {}) {
         id: i.id,
         url: i.url,
         titulo: i.titulo || `${i.tipo} em ${i.bairro}`,
-        mensagem: mensagemImovel(i, entrada.interesse, entrada.resumo),
+        mensagem: mensagemImovel(i, entrada.interesse, entrada.resumo, entrada.perfil),
       },
       paraModelo: {
         ok: true,
@@ -519,10 +582,14 @@ export function executarFerramenta(nome, entrada, imoveis, env, contexto = {}) {
 function contextoDaPagina(pagina, imovel, info = {}) {
   const hoje = new Date().toLocaleDateString("pt-BR", { timeZone: "America/Sao_Paulo" });
   const partes = [`Data de hoje: ${hoje}.`];
-  if (EMPURRAO_EM.includes(info.rodada) && !info.contato) {
+  if (LEMBRETES_EM.includes(info.rodada) && !info.contato) {
     partes.push(
-      `AVISO: esta é a mensagem número ${info.rodada} do visitante e ele ainda não deixou contato. Responda o que ele perguntou e, nesta mesma resposta, ofereça que o corretor Antônio Quinto continue o atendimento, usando a ferramenta adequada (veja "Conversa longa").`
+      `LEMBRETE: esta é a mensagem número ${info.rodada} do visitante e ele ainda não deixou contato. Responda o que ele perguntou. Se a conversa mostrar interesse, ofereça nesta mesma resposta que o corretor Antônio Quinto continue o atendimento; se ele ainda estiver explorando, continue ajudando e deixe a oferta para depois (veja "Lembretes e conversa longa").`
     );
+  }
+  if (info.voltouHoras >= 6) {
+    const quando = info.voltouHoras >= 48 ? `${Math.round(info.voltouHoras / 24)} dias` : info.voltouHoras >= 24 ? "1 dia" : "algumas horas";
+    partes.push(`O visitante voltou a esta conversa depois de ${quando} (veja "Lembretes e conversa longa").`);
   }
   if (info.fichas && info.fichas.length) {
     const nomes = { ficha_busca: "busca personalizada", ficha_venda: "venda do imóvel", contato_imovel: "contato sobre o imóvel" };

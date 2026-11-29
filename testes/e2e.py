@@ -234,7 +234,7 @@ async def cenario_v12(nav):
     confere("— Santa Rosa, 2 quartos —" not in texto, "a lista em texto não aparece")
     ordem = await pg.evaluate(f"[...[...{SR}.querySelectorAll('.msg.bot')].at(-1).children].map(e=>e.className)")
     confere(ordem[:4] == ["balao", "imovel", "imovel", "balao"], f"ordem: frase, cartões, frase ({ordem})")
-    hist = await pg.evaluate("JSON.parse(sessionStorage.getItem('quintoChat.v2')).historico.at(-1).content")
+    hist = await pg.evaluate("JSON.parse(localStorage.getItem('quintoChat.v3')).dados.historico.at(-1).content")
     confere("#QI1626" in hist, "histórico guarda os códigos mostrados")
     await shot(pg, "v12a_cartoes_celular")
     # valores e telefone sem quebra
@@ -669,22 +669,22 @@ async def cenario_baloes(nav):
 
 
 async def cenario_conversa_longa(nav):
-    print("\n[conversa longa: empurrão e limite de 15 mensagens]")
+    print("\n[conversa longa: limite de 30 mensagens]")
     pg = await nova_pagina(nav, 390, 800)
     enviados = []
     pg.on("request", lambda r: enviados.append(json.loads(r.post_data)) if r.url.endswith("/chat") and r.method == "POST" else None)
     await pg.goto(BASE + "/")
-    for i in range(1, 16):
+    for i in range(1, 31):
         await falar(pg, f"pergunta numero {i} sobre apartamentos")
     rodadas = [e.get("rodada") for e in enviados]
-    confere(rodadas == list(range(1, 16)), f"o chat informa o número da mensagem ({rodadas[:3]}...{rodadas[-1:]})")
+    confere(rodadas == list(range(1, 31)), f"o chat informa o número da mensagem ({rodadas[:3]}...{rodadas[-1:]})")
     confere(all(e.get("contato") is False for e in enviados), "e que ainda não houve contato")
-    confere(await pg.locator("#quinto-chat .entrada textarea").is_disabled(), "depois da 15ª o campo de mensagem trava")
+    confere(await pg.locator("#quinto-chat .entrada textarea").is_disabled(), "depois da 30ª o campo de mensagem trava")
     f = "#quinto-chat .ficha "
     titulo = await pg.locator(f + ".ficha-titulo").inner_text()
     confere(titulo.strip() == "Falar com o corretor", f"ficha para falar com o corretor ({titulo.strip()})")
     msg = await pg.locator(f + "[name=mensagem]").input_value()
-    confere(msg.startswith("Conversei com o assistente do site e quero falar com o corretor.\nO que eu procuro: pergunta numero 12"), "mensagem com o resumo do que a pessoa perguntou")
+    confere(msg.startswith("Conversei com o assistente do site e quero falar com o corretor.\nO que eu procuro: pergunta numero 27"), "mensagem com o resumo do que a pessoa perguntou")
     zap = await pg.evaluate("[..." + SR + ".querySelectorAll('.zap')].map(b=>b.textContent.trim())")
     confere(zap == ["Prefiro falar no WhatsApp"], f"botão do WhatsApp na ficha ({zap})")
     dl = await pg.evaluate("(window.dataLayer||[]).filter(e=>e.event==='quinto_chat').map(e=>e.quinto_chat_acao)")
@@ -721,7 +721,15 @@ async def cenario_janela_zap(nav):
     await pg.add_style_tag(content=".chat_window{left:0!important;right:0!important;bottom:0!important;height:150px;z-index:10001!important}"
                            "#frmAPPWhats_btnsend{position:absolute;right:18px;bottom:24px;width:56px;height:56px}")
     lanc = pg.locator("#quinto-chat .lancador")
+    # site em ISO-8859-1 e widget servido sem charset (Cloudflare): os acentos têm de aparecer certos
+    txt = await pg.evaluate(SR + ".querySelector('.mensagens').textContent")
+    confere("Olá! Sou o assistente virtual" in txt and "Ã" not in txt, f"acentos legíveis no chat ({txt[:50]!r})")
     confere(await lanc.is_visible(), "botão do chat visível antes de abrir o WhatsApp")
+    # janelinha visível sem ninguém tocar no WhatsApp (ex.: o site deixa ela montada): o chat NÃO some
+    await pg.evaluate("document.querySelector('.chat_window').style.display='block'")
+    await pg.wait_for_timeout(400)
+    confere(await lanc.is_visible(), "sem toque no botão do WhatsApp, o chat continua na tela")
+    await pg.evaluate("document.querySelector('.chat_window').style.display='none'")
     await pg.locator("#btwhatsapp").click()
     await pg.wait_for_timeout(300)
     confere(not await lanc.is_visible(), "com a janelinha do WhatsApp aberta, o botão do chat some")
@@ -737,10 +745,80 @@ async def cenario_janela_zap(nav):
     await pg.context.close()
 
 
+async def cenario_conversa_guardada(nav):
+    print("\n[conversa guardada 30 dias, em todas as abas]")
+    pg = await nova_pagina(nav, 390, 800)
+    enviados = []
+    pg.on("request", lambda r: enviados.append(json.loads(r.post_data)) if r.url.endswith("/chat") and r.method == "POST" else None)
+    await pg.goto(BASE + "/")
+    await falar(pg, "quero ver a lista de imóveis")
+    await falar(pg, "prefiro whatsapp")
+    await pg.locator("#quinto-chat .mini [name=nome]").last.fill("Maria")
+    await pg.locator("#quinto-chat .mini [name=telefone]").last.fill("21 97777-6666")
+    await pg.locator("#quinto-chat .mini .zap").last.click()
+    await pg.wait_for_timeout(400)
+    guardada = await pg.evaluate("localStorage.getItem('quintoChat.v3')")
+    confere("97777" not in guardada and "Maria" not in guardada, "nome e telefone NÃO ficam guardados por 30 dias")
+    confere("97777" in (await pg.evaluate("sessionStorage.getItem('quintoChat.sessao')") or ""), "nome e telefone ficam só na aba (para preencher as fichas)")
+    confere(await pg.locator("#quinto-chat .nova").is_visible(), "botão Nova conversa aparece quando há conversa")
+    await shot(pg, "conversa_cabecalho_nova_celular")
+    # outra aba (cartão de imóvel aberto em aba nova): a conversa continua lá
+    pg2 = await pg.context.new_page()
+    pg2.erros = []
+    pg2.on("pageerror", lambda e: pg2.erros.append(str(e)))
+    pg2.on("request", lambda r: enviados.append(json.loads(r.post_data)) if r.url.endswith("/chat") and r.method == "POST" else None)
+    await pg2.goto(BASE + "/imovel/4383031/apartamento-venda-niteroi-rj-santa-rosa")
+    await pg2.wait_for_timeout(500)
+    await pg2.locator("#quinto-chat .lancador").click()
+    txt = await pg2.evaluate(SR + ".querySelector('.mensagens').innerText")
+    confere("quero ver a lista de imóveis" in txt and "#QI1626" in txt, "em outra aba, a conversa aparece inteira")
+    await pg2.locator("#quinto-chat .entrada textarea").fill("e esse aqui, quanto custa o condomínio?")
+    await pg2.keyboard.press("Enter")
+    await pg2.wait_for_timeout(700)
+    ult = enviados[-1]
+    confere(len(ult["mensagens"]) >= 5 and ult["mensagens"][0]["content"] == "quero ver a lista de imóveis", f"a IA recebe a conversa anterior ({len(ult['mensagens'])} mensagens)")
+    confere(ult["rodada"] == 3 and ult.get("voltou_horas", 0) < 1, f"continua a contagem ({ult['rodada']}) e sabe que não houve pausa")
+    # a primeira aba, ao abrir o chat, mostra o que foi dito na outra
+    await pg.locator("#quinto-chat .fechar").click()
+    await pg.locator("#quinto-chat .lancador").click()
+    confere("quanto custa o condomínio" in await pg.evaluate(SR + ".querySelector('.mensagens').innerText"), "a primeira aba se atualiza ao reabrir o chat")
+    # Nova conversa
+    await pg2.locator("#quinto-chat .nova").click()
+    bal = await pg2.evaluate("[..." + SR + ".querySelectorAll('.mensagens .msg')].length")
+    confere(bal == 1 and await pg2.locator("#quinto-chat .nova").is_hidden(), "Nova conversa limpa tudo e volta à saudação")
+    confere(json.loads(await pg2.evaluate("localStorage.getItem('quintoChat.v3')"))["dados"]["historico"] == [], "e apaga a conversa guardada")
+    # voltou 3 dias depois: marca de retomada, cartões conferidos com o catálogo, IA avisada
+    tres_dias = "Date.now()-3*24*3600*1000"
+    await pg2.evaluate("""(()=>{const g=JSON.parse(localStorage.getItem('quintoChat.v3'));
+      g.dados.historico=[{role:'user',content:'apartamento em santa rosa'},{role:'assistant',content:'Veja: #QI1626 #QI9999'}];
+      g.dados.vistas=[{de:'eu',texto:'apartamento em santa rosa'},{de:'bot',texto:'Veja:',imoveis:[{id:'4383031',codigo:'QI1626',titulo:'Velho',preco:350000,url:'/x'},{id:'1',codigo:'QI9999',titulo:'Vendido',preco:500000,url:'/y'}]}];
+      g.dados.rodada=1; g.dados.ultimaMsg=""" + tres_dias + """; g.dados.cartoesEm=0; g.salvoEm=Date.now();
+      localStorage.setItem('quintoChat.v3', JSON.stringify(g));})()""")
+    await pg2.reload()
+    await pg2.wait_for_timeout(1200)
+    await pg2.locator("#quinto-chat .lancador").click()
+    marca = await pg2.evaluate("(" + SR + ".querySelector('.retomada')||{}).textContent||''")
+    confere(marca.startswith("Conversa de") and "continue de onde parou" in marca, f"marca de conversa retomada ({marca!r})")
+    precos = await pg2.evaluate("[..." + SR + ".querySelectorAll('.imovel .preco')].map(e=>e.textContent)")
+    confere(precos == ["R$ 400.000", "Saiu do site"], f"cartões atualizados pelo catálogo ({precos})")
+    await shot(pg2, "conversa_retomada_celular")
+    await pg2.locator("#quinto-chat .entrada textarea").fill("voltei, ainda tem?")
+    await pg2.keyboard.press("Enter")
+    await pg2.wait_for_timeout(700)
+    confere(70 <= enviados[-1].get("voltou_horas", 0) <= 74, f"a IA sabe que ele voltou depois de 3 dias ({enviados[-1].get('voltou_horas')} h)")
+    # passou de 30 dias: a conversa some
+    await pg2.evaluate("(()=>{const g=JSON.parse(localStorage.getItem('quintoChat.v3')); g.dados.ultimaMsg=Date.now()-31*24*3600*1000; localStorage.setItem('quintoChat.v3', JSON.stringify(g));})()")
+    await pg2.reload()
+    await pg2.wait_for_timeout(600)
+    confere(await pg2.evaluate("[..." + SR + ".querySelectorAll('.mensagens .msg')].length") == 1, "depois de 30 dias sem mensagem, a conversa é apagada")
+    confere(not pg.erros and not pg2.erros, f"sem erros de JavaScript {pg.erros + pg2.erros}")
+    await pg.context.close()
+
+
 async def main():
     async with async_playwright() as p:
         nav = await p.chromium.launch(executable_path="/usr/bin/google-chrome", args=["--no-sandbox"])
-        for c in (cenario_busca, cenario_imovel, cenario_venda_e_whatsapp, cenario_tag, cenario_baloes, cenario_conversa_longa, cenario_v12, cenario_v13, cenario_pagina_larga, cenario_v15, cenario_sem_mic, cenario_janela_zap):
+        for c in (cenario_busca, cenario_imovel, cenario_venda_e_whatsapp, cenario_tag, cenario_baloes, cenario_conversa_longa, cenario_v12, cenario_v13, cenario_pagina_larga, cenario_v15, cenario_sem_mic, cenario_janela_zap, cenario_conversa_guardada):
             try:
                 await c(nav)
             except Exception as e:  # noqa: BLE001

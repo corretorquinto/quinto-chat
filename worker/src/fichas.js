@@ -37,6 +37,8 @@ export function prefillBusca(e = {}) {
     permuta: texto(e.permuta).slice(0, 300),
     prazo: escolha(e.prazo, PRAZOS_COMPRA),
     caracteristicas: texto(e.caracteristicas).slice(0, 400),
+    // o visitante pediu para receber novos imóveis com este perfil (a caixa já vem marcada)
+    avisar: e.avisar_novos === true,
   };
 }
 
@@ -58,12 +60,15 @@ export function prefillVenda(e = {}) {
 }
 
 // Mensagem que vai no formulário da página do imóvel (limite do ImobiBrasil: 800 caracteres)
-export function mensagemImovel(imovel, interesse, resumo) {
+export function mensagemImovel(imovel, interesse, resumo, perfil) {
   const quero = INTERESSES[interesse] || INTERESSES.informacoes;
   const titulo = texto(imovel.titulo || `${imovel.tipo} em ${imovel.bairro}`).replace(/\s*\|\s*Quinto\s*$/i, "");
   const linhas = [`Olá! Tenho interesse no imóvel #${imovel.codigo} (${titulo}) e gostaria de ${quero}.`];
   const r = texto(resumo);
   if (r) linhas.push(r);
+  // o que o visitante contou que procura: ajuda o corretor a montar o perfil de busca no CRM
+  const pf = texto(perfil).replace(/^perfil:\s*/i, "");
+  if (pf && !r.includes(pf)) linhas.push(`Meu perfil: ${pf.slice(0, 300)}`);
   linhas.push("(Enviado pelo assistente do site)");
   let msg = linhas.join("\n");
   if (msg.length > 790) msg = msg.slice(0, 787) + "...";

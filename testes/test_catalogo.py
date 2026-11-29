@@ -257,6 +257,74 @@ class FormatoReal(unittest.TestCase):
         self.assertTrue(r.startswith("Antônio Quinto é corretor"), r[:60])
 
 
+ARTIGO_LONGO = """<html><head><meta property="og:title" content="ITBI em Niter&oacute;i: O Que &Eacute;, Quanto Custa e Como Pagar 2026?" /></head><body>""" + MENU + """
+<h1>Notícias</h1><h2>ITBI em Niterói: O Que É, Quanto Custa e Como Pagar 2026?</h2><p>26/04/2026 - Dicas de Compra</p>
+<p>""" + ("Texto de introdução sobre o imposto. " * 40) + """</p>
+<h3>Alíquota do ITBI em Niterói em 2026</h3><p>Em Niterói a alíquota do ITBI é única, de 2%, aplicada sobre a base de cálculo.</p>
+<h3>Posso Ajudar no Processo</h3><p>Acompanho toda a documentação da compra.</p>
+<h2>Outras Notícias</h2><p>Rua Mariz e Barros, Icaraí: quanto custa um apartamento em 2026?</p><a>SAIBA MAIS</a>
+<h2>Procurando por</h2><p>Imóveis para Venda</p></body></html>"""
+
+MAPA_DO_SITE = """<?xml version="1.0"?><urlset>
+<url><loc>https://www.quintoimoveis.com.br/</loc></url><url><loc>https://www.quintoimoveis.com.br/sobre</loc></url>
+<url><loc>https://www.quintoimoveis.com.br/parceiros</loc></url><url><loc>https://www.quintoimoveis.com.br/noticias</loc></url>
+<url><loc>https://www.quintoimoveis.com.br/noticias/itbi-em-niteroi-30239</loc></url>
+<url><loc>https://www.quintoimoveis.com.br/imovel/4355846/apartamento-venda-niteroi-rj-icarai</loc></url>
+<url><loc>https://www.quintoimoveis.com.br/condominio/edificio-x-123</loc></url><url><loc>https://www.quintoimoveis.com.br/buscar</loc></url>
+<url><loc>https://www.quintoimoveis.com.br/bairro/niteroi/santa-rosa</loc></url><url><loc>https://www.quintoimoveis.com.br/bairro</loc></url>
+<url><loc>https://www.quintoimoveis.com.br/cat/apartamentos-3-quartos-a-venda-em-icarai-6081</loc></url>
+</urlset>"""
+
+
+class SiteInteiro(unittest.TestCase):
+    def test_texto_completo_ate_o_fim_do_artigo(self):
+        t, r, texto = g.conteudo_da_pagina(ARTIGO_LONGO)
+        self.assertEqual(t, "ITBI em Niterói: O Que É, Quanto Custa e Como Pagar 2026?")
+        self.assertLessEqual(len(r), 901)
+        self.assertNotIn("alíquota do ITBI é única", r)  # o resumo só tem o começo...
+        self.assertIn("alíquota do ITBI é única, de 2%", texto)  # ...o texto completo tem tudo
+        self.assertIn("Acompanho toda a documentação", texto)
+        self.assertNotIn("Outras Notícias", texto)
+        self.assertNotIn("Mariz e Barros", texto)
+        self.assertNotIn("Imóveis para Venda", texto)
+        self.assertIn("\n", texto)  # mantém os parágrafos
+
+    def test_mapa_do_site(self):
+        achados = g.urls_do_mapa_do_site(lambda url: MAPA_DO_SITE)
+        self.assertEqual(achados, [
+            (f"{SITE}/sobre", "pagina"), (f"{SITE}/parceiros", "pagina"),
+            (f"{SITE}/noticias/itbi-em-niteroi-30239", "artigo"),
+            (f"{SITE}/cat/apartamentos-3-quartos-a-venda-em-icarai-6081", "catalogo"),
+        ])
+
+    def test_conteudo_usa_o_mapa_e_guarda_o_texto(self):
+        extra = {f"{SITE}/sitemap.xml": MAPA_DO_SITE, f"{SITE}/noticias/itbi-em-niteroi-30239": ARTIGO_LONGO,
+                 f"{SITE}/sobre": SOBRE_REAL}
+        p = g.ler_conteudo_do_site([], site_falso(extra), pausa=0, hoje="2026-11-29")
+        por = {x["url"]: x for x in p}
+        self.assertIn("alíquota do ITBI é única", por[f"{SITE}/noticias/itbi-em-niteroi-30239"]["texto"])
+        self.assertEqual(len([x for x in p if x["url"] == f"{SITE}/sobre"]), 1)  # sem repetir a página
+        # páginas antigas (sem texto completo) são lidas de novo mesmo dentro dos 7 dias
+        velhas = [{**x, "lido": "2026-11-28"} for x in p]
+        for x in velhas:
+            x.pop("texto", None)
+        b = site_falso(extra)
+        g.ler_conteudo_do_site(velhas, b, pausa=0, hoje="2026-11-29")
+        self.assertIn(f"{SITE}/noticias/itbi-em-niteroi-30239", b.pedidos)
+
+    def test_textos_completos_vao_para_o_site_json(self):
+        longa = "Palavra " * 400
+        itens = [{"id": "1", "codigo": "QI1", "descricao": longa}, {"id": "2", "codigo": "QI2", "descricao": "curta"}]
+        paginas = [{"url": f"{SITE}/sobre", "titulo": "Sobre", "resumo": "r", "texto": "texto inteiro", "lido": "2026-11-29"}]
+        curtos, pags, textos = g.separar_textos(itens, paginas)
+        self.assertLessEqual(len(curtos[0]["descricao"]), 1501)
+        self.assertEqual(curtos[1]["descricao"], "curta")
+        self.assertEqual(textos["descricoes"], {"1": longa})
+        self.assertEqual(textos["paginas"], {f"{SITE}/sobre": "texto inteiro"})
+        self.assertNotIn("texto", pags[0])
+        self.assertEqual(itens[0]["descricao"], longa)  # não altera a lista original
+
+
 class Historico(unittest.TestCase):
     def it(self, i, c):
         return {"id": i, "codigo": c, "tipo": "Apartamento", "bairro": "Icaraí", "cidade": "Niterói", "preco": 1.0}

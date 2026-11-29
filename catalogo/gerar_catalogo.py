@@ -112,7 +112,9 @@ def corrigir_codificacao(texto):
             pass
     return texto
 
-LIMITE_DESCRICAO = 1500
+# Descrição do imóvel: guarda o texto inteiro (até a v2.x cortava em 1.500 caracteres e o chat
+# deixava de ver o fim do anúncio)
+LIMITE_DESCRICAO = 8000
 
 
 def chave(tag):
@@ -594,9 +596,46 @@ def completar_pelo_site(itens_feed, baixar=None, pausa=0.3):
 CORTES_RESUMO = ("Olá, Tudo bem?", "Ol\ufffd, Tudo bem?", "Posso ajudar com alguma informa", "Entre em contato via whatsapp", "FALE AGORA CONOSCO")
 
 
+# Onde o conteúdo de uma página termina e começam os blocos repetidos do modelo do site
+CORTES_TEXTO = CORTES_RESUMO + (
+    "Outras Notícias", "Outras Not�cias", "Procurando por\n", "Pesquisa por valor",
+    "Esse site utiliza cookies",
+)
+LIMITE_TEXTO_PAGINA = 15000  # texto completo guardado por página (artigos longos passam de 10 mil)
+
+# Endereços do mapa do site que não são conteúdo para o chat: imóveis (já estão no catálogo),
+# condomínios (o nome do prédio não é citado), busca, listagens por bairro e índices
+SITEMAP_IGNORAR = re.compile(r"^/(imovel|condominio|buscar|bairro/[a-z\-]+/[a-z0-9\-]+$|bairro$|noticias$)", re.I)
+
+
+def conteudo_da_pagina(pagina, limite=900, limite_texto=LIMITE_TEXTO_PAGINA):
+    """(título, resumo, texto completo) de uma página do site.
+    O texto completo vai até o fim do conteúdo (antes de "Outras Notícias", rodapé e avisos)."""
+    titulo, corpo, h1 = _titulo_e_corpo(pagina)
+    texto = corpo
+    for c in CORTES_TEXTO:
+        k = texto.find(c)
+        if k >= 0:
+            texto = texto[:k]
+    linhas = [re.sub(r"\s+", " ", l).strip(" -") for l in texto.split("\n")]
+    texto = "\n".join(l for l in linhas if l)
+    if len(texto) > limite_texto:
+        texto = texto[:limite_texto].rsplit(" ", 1)[0] + "…"
+    trecho = re.sub(r"\s*\n\s*", " ", texto).strip(" -")
+    if len(trecho) > limite:
+        trecho = trecho[:limite].rsplit(" ", 1)[0] + "…"
+    return (titulo or h1), trecho, texto
+
+
 def resumo_da_pagina(pagina, limite=900):
-    """(título, resumo) de uma página do site. O H1 do site é genérico ("Notícias", "Corretor");
-    o título bom vem do og:title ou do <title>, e o texto bom começa logo depois do <h1>."""
+    """(título, resumo) de uma página do site."""
+    titulo, resumo, _ = conteudo_da_pagina(pagina, limite)
+    return titulo, resumo
+
+
+def _titulo_e_corpo(pagina):
+    """O H1 do site é genérico ("Notícias", "Corretor"); o título bom vem do og:title ou do
+    <title>, e o texto bom começa logo depois do <h1>."""
     titulo = meta(pagina, "og:title")
     if not titulo:
         m = re.search(r"(?is)<title[^>]*>(.*?)</title>", pagina)
@@ -609,23 +648,44 @@ def resumo_da_pagina(pagina, limite=900):
     # notícia: o título do artigo vem logo depois do H1 genérico; o texto começa depois dele
     if titulo and corpo[: len(titulo) + 200].find(titulo[:40]) >= 0:
         corpo = corpo[corpo.find(titulo[:40]) + len(titulo):]
-    for c in CORTES_RESUMO:
-        k = corpo.find(c)
-        if k >= 0:
-            corpo = corpo[:k]
-    trecho = re.sub(r"\s*\n\s*", " ", corpo).strip(" -")
-    if len(trecho) > limite:
-        trecho = trecho[:limite].rsplit(" ", 1)[0] + "…"
-    return (titulo or h1), trecho
+    return titulo, corpo, h1
+
+
+def urls_do_mapa_do_site(baixar):
+    """[(url, tipo)] do sitemap.xml: todas as páginas, artigos e catálogos do site, inclusive os
+    que não aparecem nos menus. Imóveis, condomínios e listagens ficam de fora (SITEMAP_IGNORAR)."""
+    achados = []
+    for loc in re.findall(r"<loc>\s*([^<\s]+)\s*</loc>", baixar(SITE + "/sitemap.xml"), flags=re.I):
+        caminho = re.sub(r"^https?://[^/]+", "", html.unescape(loc)).split("?")[0].rstrip("/")
+        if not caminho or SITEMAP_IGNORAR.match(caminho):
+            continue
+        if caminho.startswith("/noticias/"):
+            tipo = "artigo"
+        elif caminho.startswith("/bairro/"):
+            tipo = "bairro"
+        elif caminho.startswith("/cat/"):
+            tipo = "catalogo"
+        else:
+            tipo = "pagina"
+        achados.append((SITE + caminho, tipo))
+    return achados
 
 
 def ler_conteudo_do_site(anteriores, baixar=None, pausa=0.3, hoje=None):
-    """Lista de páginas e artigos do site: [{url, tipo, titulo, resumo, lido}].
+    """Lista de páginas e artigos do site: [{url, tipo, titulo, resumo, texto, lido}].
+    "texto" é o conteúdo completo da página, para o chat achar a resposta em qualquer parte dela.
     Reaproveita o que já foi lido há menos de VALIDADE_PAGINA_DIAS dias."""
     baixar = baixar or globals()["baixar"]
     hoje = hoje or date.today().isoformat()
     cache = {p["url"]: p for p in (anteriores or []) if p.get("url")}
     alvos = [(SITE + caminho, "pagina", nome) for caminho, nome in PAGINAS_FIXAS]
+
+    try:
+        mapa = urls_do_mapa_do_site(baixar)
+        alvos += [(url, tipo, "") for url, tipo in mapa]
+        print(f"  mapa do site: {len(mapa)} páginas de conteúdo")
+    except Exception as e:
+        print(f"  aviso: mapa do site não lido ({e})")
 
     try:
         inicial = baixar(SITE + "/")
@@ -656,23 +716,27 @@ def ler_conteudo_do_site(anteriores, baixar=None, pausa=0.3, hoje=None):
         except ValueError:
             return 999
 
-    paginas = []
+    paginas, vistos = [], set()
     for url, tipo, nome in alvos:
+        if url in vistos:  # a mesma página pode vir do menu fixo, do mapa do site e da lista do blog
+            continue
+        vistos.add(url)
         velho = cache.get(url)
-        if velho and velho.get("resumo") and idade(velho) < VALIDADE_PAGINA_DIAS:
+        # páginas lidas antes da v3 não têm o texto completo: são lidas de novo
+        if velho and velho.get("resumo") and "texto" in velho and idade(velho) < VALIDADE_PAGINA_DIAS:
             paginas.append(velho)
             continue
         try:
-            titulo, resumo = resumo_da_pagina(baixar(url))
+            titulo, resumo, texto = conteudo_da_pagina(baixar(url))
             time.sleep(pausa)
         except Exception as e:
             print(f"  aviso: {url} não lida ({e})")
             if velho:
                 paginas.append(velho)
             continue
-        if not (titulo or nome):
+        if not (titulo or nome) or not (resumo or texto):
             continue
-        paginas.append({"url": url, "tipo": tipo, "titulo": nome or titulo, "resumo": resumo, "lido": hoje})
+        paginas.append({"url": url, "tipo": tipo, "titulo": nome or titulo, "resumo": resumo, "texto": texto, "lido": hoje})
     return paginas
 
 
@@ -727,6 +791,7 @@ def main():
     p = argparse.ArgumentParser(description="Gera o catálogo do Quinto Chat a partir do feed XML")
     p.add_argument("--feed", default=os.environ.get("FEED_URL"), help="URL ou arquivo do feed XML")
     p.add_argument("--saida", default="catalogo.json")
+    p.add_argument("--saida-site", default=None, help="textos completos (padrão: site.json ao lado do catálogo)")
     p.add_argument("--inspecionar", action="store_true")
     p.add_argument("--sem-site", action="store_true", help="não lê o site (só o feed)")
     a = p.parse_args()
@@ -752,6 +817,15 @@ def main():
             anterior = json.load(f)
     except (OSError, ValueError):
         anterior = {}
+    saida_site = a.saida_site or os.path.join(os.path.dirname(a.saida) or ".", "site.json")
+    try:
+        with open(saida_site, encoding="utf-8") as f:
+            site_anterior = json.load(f)
+    except (OSError, ValueError):
+        site_anterior = {}
+    # o texto completo das páginas fica no site.json: junta de volta para reaproveitar o que já foi lido
+    textos_ant = site_anterior.get("paginas", {})
+    anterior["paginas"] = [({**pg, "texto": textos_ant[pg["url"]]} if pg.get("url") in textos_ant else pg) for pg in anterior.get("paginas", [])]
 
     # O feed de portal costuma vir incompleto: completa com o que está à venda no próprio site.
     paginas = anterior.get("paginas", [])
@@ -788,33 +862,61 @@ def main():
 
     itens.sort(key=lambda i: (i["bairro"], i["preco"] or 0))
 
+    # O catálogo (lido também pelo widget no navegador do visitante) continua leve: descrição até
+    # 1.500 caracteres e só o resumo das páginas. O texto inteiro vai para o site.json, que só o
+    # Worker lê.
+    itens, paginas_cat, textos = separar_textos(itens, paginas)
+
     # Entradas e saídas: só registra saída quando a listagem do site foi lida por inteiro
     # (um feed com falha não pode "vender" imóveis que continuam no site).
     confiavel = bool(leitura and leitura.get("completo"))
     itens, sairam, historico_desde = aplicar_historico(itens, anterior, hoje_sp(), confiavel)
 
+    paginas_ant = [{k: v for k, v in pg.items() if k != "texto"} for pg in anterior.get("paginas", [])]
+    textos_iguais = {k: site_anterior.get(k) for k in ("paginas", "descricoes")} == textos
     # Se nada mudou, não regrava (evita commits inúteis a cada 3 horas)
     if (
-        anterior.get("imoveis") == itens and anterior.get("paginas", []) == paginas
+        anterior.get("imoveis") == itens and paginas_ant == paginas_cat and textos_iguais
         and anterior.get("leitura_do_site") == leitura and anterior.get("sairam", []) == sairam
         and anterior.get("historico_desde") == historico_desde
     ):
         print(f"Sem mudanças: {len(itens)} imóveis")
         return
 
+    agora = datetime.now(timezone.utc).isoformat(timespec="seconds")
     catalogo = {
-        "gerado_em": datetime.now(timezone.utc).isoformat(timespec="seconds"),
+        "gerado_em": agora,
         "total": len(itens),
         "fontes": fontes,
         "leitura_do_site": leitura,
         "historico_desde": historico_desde,
         "imoveis": itens,
         "sairam": sairam,
-        "paginas": paginas,
+        "paginas": paginas_cat,
     }
     with open(a.saida, "w", encoding="utf-8") as f:
         json.dump(catalogo, f, ensure_ascii=False, separators=(",", ":"))
-    print(f"OK: {len(itens)} imóveis gravados em {a.saida}")
+    with open(saida_site, "w", encoding="utf-8") as f:
+        json.dump({"gerado_em": agora, **textos}, f, ensure_ascii=False, separators=(",", ":"))
+    print(f"OK: {len(itens)} imóveis gravados em {a.saida}; textos de {len(textos['paginas'])} páginas e "
+          f"{len(textos['descricoes'])} descrições longas em {saida_site}")
+
+
+LIMITE_DESCRICAO_CATALOGO = 1500
+
+
+def separar_textos(itens, paginas):
+    """(itens com descrição curta, páginas sem texto, {paginas: {url: texto}, descricoes: {id: texto}})."""
+    descricoes, curtos = {}, []
+    for i in itens:
+        d = i.get("descricao") or ""
+        if len(d) > LIMITE_DESCRICAO_CATALOGO:
+            descricoes[str(i.get("id") or i.get("codigo"))] = d
+            i = {**i, "descricao": d[:LIMITE_DESCRICAO_CATALOGO].rsplit(" ", 1)[0] + "…"}
+        curtos.append(i)
+    textos = {pg["url"]: pg["texto"] for pg in paginas if pg.get("texto")}
+    sem_texto = [{k: v for k, v in pg.items() if k != "texto"} for pg in paginas]
+    return curtos, sem_texto, {"paginas": textos, "descricoes": descricoes}
 
 
 if __name__ == "__main__":

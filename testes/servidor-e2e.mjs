@@ -104,7 +104,8 @@ http
     }
     if (u.pathname === "/widget/quinto-chat.js" || u.pathname === "/site/comum.js") {
       const f = u.pathname === "/site/comum.js" ? path.join(DIR, "site", "comum.js") : path.join(RAIZ, "widget", "quinto-chat.js");
-      res.writeHead(200, { "Content-Type": "text/javascript; charset=utf-8" });
+      // sem charset, como a Cloudflare Pages: numa página ISO-8859-1 o navegador lê o arquivo como Latin-1
+      res.writeHead(200, { "Content-Type": "text/javascript" });
       return res.end(fs.readFileSync(f));
     }
     if (u.pathname === "/gtm/tag.js") {
@@ -142,7 +143,8 @@ http
           globalThis.__ultimoPedido = JSON.parse(corpo);
         } catch {}
       }
-      const headers = { ...req.headers, "cf-connecting-ip": req.headers["x-teste-ip"] || req.headers["user-agent"] || "local" };
+      // limite por IP é testado nos testes do Worker; aqui cada pedido conta como uma conexão diferente
+      const headers = { ...req.headers, "cf-connecting-ip": req.headers["x-teste-ip"] || "e2e-" + Math.random().toString(36).slice(2) };
       const r = await worker.fetch(new Request(ORIGEM + req.url, { method: req.method, headers, body: ["GET", "HEAD", "OPTIONS"].includes(req.method) ? undefined : corpo }), ENV);
       res.writeHead(r.status, Object.fromEntries(r.headers));
       return res.end(Buffer.from(await r.arrayBuffer()));

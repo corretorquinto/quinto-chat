@@ -17,9 +17,12 @@
 // Um provedor novo que não está na lista abaixo funciona definindo {NOME}_FORMATO = "openai",
 // {NOME}_API_URL, {NOME}_MODELO e o secret {NOME}_API_KEY. Nenhuma linha de código muda.
 
+import { chamarOpenAIResponses } from "./responses.js";
+
 export const CONHECIDOS = {
   ANTHROPIC: { formato: "anthropic", url: "https://api.anthropic.com/v1/messages" },
-  OPENAI: { formato: "openai", url: "https://api.openai.com/v1/chat/completions", campoLimite: "max_completion_tokens", esforco: "none" },
+  // OPENAI usa a Responses API (raciocínio + ferramentas); se ela falhar, volta ao /chat/completions
+  OPENAI: { formato: "openai", api: "responses", url: "https://api.openai.com/v1/chat/completions", campoLimite: "max_completion_tokens", esforco: "none" },
   DEEPSEEK: { formato: "openai", url: "https://api.deepseek.com/chat/completions" },
   GEMINI: { formato: "openai", url: "https://generativelanguage.googleapis.com/v1beta/openai/chat/completions" },
   GROQ: { formato: "openai", url: "https://api.groq.com/openai/v1/chat/completions" },
@@ -41,11 +44,15 @@ export function configDoProvedor(env, nome) {
     modelo: env[`${n}_MODELO`] || legado,
     chave: env[`${n}_API_KEY`],
     campoLimite: env[`${n}_CAMPO_LIMITE`] || base.campoLimite || "max_tokens",
-    // Esforço de raciocínio (só formato openai). Os modelos GPT-6 não aceitam ferramentas no
-    // /chat/completions com raciocínio ligado; "none" desliga. Variável no painel: OPENAI_ESFORCO
-    // ("padrao" = não enviar o parâmetro).
-    esforco: env[`${n}_ESFORCO`] || base.esforco || "",
+    // Esforço de raciocínio (só formato openai): "none" desliga, "low"/"medium" ligam.
+    // Variável no painel: OPENAI_ESFORCO ("padrao" = não enviar o parâmetro). Se a API recusar
+    // o raciocínio junto com as ferramentas, o Worker repete a chamada com "none" sozinho.
+    // "responses" = Responses API da OpenAI (aceita raciocínio com ferramentas); "chat" = /chat/completions.
+    // Variável no painel: OPENAI_API. Só vale para a OpenAI de verdade (formato openai).
+    api: String(env[`${n}_API`] || base.api || "chat").toLowerCase(),
   };
+  // sem OPENAI_ESFORCO no painel: raciocínio baixo na Responses API; desligado no /chat/completions
+  cfg.esforco = env[`${n}_ESFORCO`] || (cfg.api === "responses" ? "low" : base.esforco || "");
   const faltando = ["url", "modelo", "chave"].filter((k) => !cfg[k]);
   if (faltando.length) cfg.erro = `provedor ${n} sem ${faltando.join(", ")}`;
   if (!["anthropic", "openai"].includes(cfg.formato)) cfg.erro = `formato desconhecido: ${cfg.formato}`;
@@ -69,7 +76,25 @@ export function provedoresConfigurados(env) {
 // ---------------------------------------------------------------------------
 export async function chamarModelo(cfg, pedido) {
   if (cfg.erro) throw new Error(cfg.erro);
-  return cfg.formato === "anthropic" ? chamarAnthropic(cfg, pedido) : chamarOpenAI(cfg, pedido);
+  if (cfg.formato === "anthropic") return chamarAnthropic(cfg, pedido);
+  if (cfg.api === "responses" && !responsesRecusada(cfg)) {
+    try {
+      return await chamarOpenAIResponses(cfg, pedido, postar);
+    } catch (e) {
+      // A API recusou o pedido (modelo sem acesso, parâmetro não aceito): usa o /chat/completions,
+      // sem raciocínio, e lembra por 1 hora. Falha de rede ou de crédito sobe como antes.
+      if (!/ (400|403|404|422):/.test(String(e && e.message))) throw e;
+      recusasResponses.set(cfg.nome + "|" + cfg.modelo, Date.now());
+      console.log(JSON.stringify({ evento: "responses_recusada", provedor: cfg.nome, modelo: cfg.modelo, erro: String(e.message).slice(0, 200) }));
+    }
+  }
+  const semResponses = cfg.api === "responses" ? { ...cfg, esforco: "none" } : cfg;
+  return chamarOpenAI(semResponses, pedido);
+}
+
+const recusasResponses = new Map();
+function responsesRecusada(cfg) {
+  return Date.now() - (recusasResponses.get(cfg.nome + "|" + cfg.modelo) || 0) < 60 * 60 * 1000;
 }
 
 async function postar(cfg, headers, corpo) {
@@ -128,30 +153,54 @@ function paraAnthropic(m) {
 }
 
 // --------------------- OpenAI e compatíveis --------------------------------
-async function chamarOpenAI(cfg, { sistema, mensagens, ferramentas, forcarTexto, maxTokens }) {
+// Raciocínio que a API recusou (ex.: modelo que não aceita ferramentas com raciocínio ligado):
+// lembra por 1 hora para não pagar duas chamadas a cada mensagem.
+const raciocinioRecusado = new Map();
+const RECUSA_VALE_MS = 60 * 60 * 1000;
+
+async function chamarOpenAI(cfg, pedido) {
+  const esforco = cfg.esforco && cfg.esforco !== "padrao" ? cfg.esforco : "";
+  const chave = cfg.nome + "|" + cfg.modelo;
+  const raciocinando = esforco && esforco !== "none" && !(Date.now() - (raciocinioRecusado.get(chave) || 0) < RECUSA_VALE_MS);
+  if (!raciocinando) return chamarOpenAIUmaVez(cfg, pedido, esforco ? "none" : "");
+  try {
+    return await chamarOpenAIUmaVez(cfg, pedido, esforco);
+  } catch (e) {
+    // Só repete sem raciocínio quando a API recusou o pedido (400/422); falha de rede ou crédito sobe como antes
+    if (!/ (400|422):/.test(String(e && e.message))) throw e;
+    raciocinioRecusado.set(chave, Date.now());
+    console.log(JSON.stringify({ evento: "raciocinio_recusado", provedor: cfg.nome, modelo: cfg.modelo, esforco, erro: String(e.message).slice(0, 200) }));
+    return chamarOpenAIUmaVez(cfg, pedido, "none");
+  }
+}
+
+async function chamarOpenAIUmaVez(cfg, { sistema, mensagens, ferramentas, forcarTexto, maxTokens }, esforco) {
   const messages = [{ role: "system", content: [sistema.fixo, sistema.variavel].filter(Boolean).join("\n\n") }];
   for (const m of mensagens) messages.push(...paraOpenAI(m));
+  const raciocinando = esforco && esforco !== "none";
   const corpo = {
     model: cfg.modelo,
-    [cfg.campoLimite]: maxTokens,
+    // com raciocínio, o limite inclui os tokens de raciocínio: dá folga para a resposta não sair cortada
+    [cfg.campoLimite]: raciocinando ? maxTokens + 3000 : maxTokens,
     messages,
     tools: ferramentas.map((f) => ({
       type: "function",
       function: { name: f.nome, description: f.descricao, parameters: f.parametros },
     })),
     tool_choice: forcarTexto ? "none" : "auto",
-    ...(cfg.esforco && cfg.esforco !== "padrao" ? { reasoning_effort: cfg.esforco } : {}),
+    ...(esforco ? { reasoning_effort: esforco } : {}),
   };
   const r = await postar(cfg, { Authorization: `Bearer ${cfg.chave}` }, corpo);
   const msg = (r.choices && r.choices[0] && r.choices[0].message) || {};
   const u = r.usage || {};
   const cache = (u.prompt_tokens_details && u.prompt_tokens_details.cached_tokens) || u.prompt_cache_hit_tokens || 0;
+  const raciocinio = (u.completion_tokens_details && u.completion_tokens_details.reasoning_tokens) || 0;
   return {
     texto: textoOpenAI(msg.content),
     chamadas: (msg.tool_calls || [])
       .filter((t) => t && t.function && t.function.name)
       .map((t, i) => ({ id: t.id || `chamada_${i + 1}`, nome: t.function.name, args: lerArgs(t.function.arguments) })),
-    uso: { entrada: Math.max(0, (u.prompt_tokens || 0) - cache), cache, saida: u.completion_tokens || 0 },
+    uso: { entrada: Math.max(0, (u.prompt_tokens || 0) - cache), cache, saida: u.completion_tokens || 0, raciocinio, esforco: esforco || "padrao" },
   };
 }
 

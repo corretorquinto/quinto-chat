@@ -1,52 +1,51 @@
-name = "quinto-chat"
+# Worker do Quinto Chat (servidor do chat do site).
+# Publicado pelo GitHub (Actions > "Publicar o chat"), com o secret CLOUDFLARE_API_TOKEN.
+# As variáveis abaixo SUBSTITUEM as do painel da Cloudflare a cada publicação.
+# A chave da OpenAI NÃO fica aqui: é o secret OPENAI_API_KEY do Worker, cadastrado no painel.
+
+name = "quinto-imoveis-chat"
 main = "src/index.js"
-compatibility_date = "2026-10-01"
+compatibility_date = "2026-11-06"
+workers_dev = true
+# endereços de teste por versão (ex.: https://luna-quinto-imoveis-chat.corretor-quintobrb.workers.dev)
+preview_urls = true
 
 [vars]
-# Sites que podem usar o chat (separe por vírgula).
-# O endereço do GitHub Pages serve para testar pela demo.html; pode remover depois.
-ORIGENS_PERMITIDAS = "https://www.quintoimoveis.com.br,https://quintoimoveis.com.br,https://corretorquinto.github.io"
-# Onde o catálogo gerado pelo GitHub fica publicado
-CATALOGO_URL = "https://corretorquinto.github.io/quinto-chat/catalogo/catalogo.json"
+# Sites que podem usar o chat (separe por vírgula)
+ORIGENS_PERMITIDAS = "https://www.quintoimoveis.com.br,https://quintoimoveis.com.br,https://quinto-chat.pages.dev,https://teste.quinto-chat.pages.dev"
+# Catálogo de imóveis (o site.json com os textos completos fica na mesma pasta)
+CATALOGO_URL = "https://quinto-chat.pages.dev/catalogo/catalogo.json"
 # Número do WhatsApp com DDI e DDD, só dígitos
 WHATSAPP = "5521981036246"
 # Calculadora de financiamento indicada na busca ("Ainda não sei") e nas respostas
 CALCULADORA_URL = "https://www.quintoimoveis.com.br/calculadora-financiamento"
 
 # =====================================================================
-# MODELO DE IA: troque de provedor mudando só estas linhas
+# MODELO DE IA
 # =====================================================================
-# Provedor usado no atendimento: ANTHROPIC, OPENAI, DEEPSEEK, GEMINI, GROQ,
-# MISTRAL, XAI, OPENROUTER, ou qualquer outro nome que você configurar abaixo.
 PROVEDOR_ATIVO = "OPENAI"
-# Opcional: provedor usado automaticamente se o ativo falhar (fora do ar, sem crédito).
-# Deixe vazio para não usar reserva.
 PROVEDOR_RESERVA = ""
-
-# Modelo de cada provedor. Confira o nome exato na página de preços do provedor.
-# Só o modelo do provedor ativo (e da reserva) é usado; os outros ficam prontos para a troca.
-ANTHROPIC_MODELO = "claude-haiku-5-5"
+# Conexão com raciocínio (Responses API). "chat" volta ao modo antigo, sem raciocínio.
+OPENAI_API = "responses"
+# Modelo rápido: perguntas diretas (condomínio, se tem em tal bairro, se aceita pet...)
 OPENAI_MODELO = "gpt-6-luna"
+OPENAI_ESFORCO = "low"
+# Modelo forte: comparar imóveis, orientar, responder objeções, dúvidas de compra.
+# Vazio = o mesmo modelo rápido, pensando mais. Para usar o Sol: "gpt-6-sol".
+OPENAI_MODELO_FORTE = "gpt-6-luna"
+OPENAI_ESFORCO_FORTE = "medium"
+# "auto" escolhe a cada mensagem; "rapido" ou "forte" usam sempre o mesmo
+ROTEADOR = "auto"
+
+# Prontos para a troca de provedor (só o ativo é usado)
+ANTHROPIC_MODELO = "claude-haiku-5-5"
 DEEPSEEK_MODELO = "deepseek-flash"
 GEMINI_MODELO = "gemini-2.5-flash-lite"
 
-# O endereço da API dos provedores acima já está no código (provedores.js).
-# Só precisa informar se quiser trocar, ex.: ANTHROPIC_API_URL = "https://..."
-#
-# Provedor que não está na lista? Qualquer API "compatível com OpenAI" funciona.
-# Exemplo (descomente e ajuste):
-# NOVO_FORMATO = "openai"
-# NOVO_API_URL = "https://api.exemplo.com/v1/chat/completions"
-# NOVO_MODELO = "nome-do-modelo"
-# e cadastre a chave:  npx wrangler secret put NOVO_API_KEY
-# Depois é só usar PROVEDOR_ATIVO = "NOVO".
-
-# As chaves NÃO ficam aqui. Cadastre cada uma como secret (uma vez por provedor):
-#   npx wrangler secret put ANTHROPIC_API_KEY
-#   npx wrangler secret put OPENAI_API_KEY
-#   npx wrangler secret put DEEPSEEK_API_KEY
-#   npx wrangler secret put GEMINI_API_KEY
-# Depois de mudar qualquer linha deste arquivo:  npx wrangler deploy
-
 [observability]
 enabled = true
+head_sampling_rate = 1
+
+[observability.logs]
+enabled = true
+invocation_logs = true

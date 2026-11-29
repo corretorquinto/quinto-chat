@@ -3,8 +3,9 @@
 Assistente virtual que conversa com o visitante, busca imóveis reais do catálogo e leva cada contato até o seu **CRM do ImobiBrasil**, usando os formulários nativos do próprio site.
 
 ```
-Visitante ──> chat no site ──> Worker (Cloudflare) ──> API de IA (Anthropic, OpenAI, DeepSeek, Gemini ou outra)
-                  │                  └── catalogo.json (GitHub Pages) <── feed XML do ImobiBrasil (a cada 3 h)
+Visitante ──> chat no site ──> Worker (Cloudflare) ──> API de IA (OpenAI: modelo rápido ou forte, com raciocínio)
+                  │                  ├── catalogo.json (imóveis + resumo das páginas)  ┐ Cloudflare Pages, gerados
+                  │                  └── site.json (texto inteiro do site e anúncios) ┘ a cada 3 h pelo GitHub
                   │
                   └── formulários nativos do ImobiBrasil ──> CRM (Leads) + e-mail para você
                         • Fale Conosco ............ busca personalizada e captação (venda)
@@ -15,7 +16,11 @@ Visitante ──> chat no site ──> Worker (Cloudflare) ──> API de IA (An
 | Pasta | O que é |
 |---|---|
 | `catalogo/gerar_catalogo.py` | Lê o feed XML do ImobiBrasil, completa com a listagem do próprio site e gera o `catalogo.json` (imóveis + resumo das páginas e artigos) |
-| `.github/workflows/catalogo.yml` | Roda o gerador a cada 3 horas e publica o catálogo |
+| `.github/workflows/catalogo.yml` | Roda o gerador a cada 3 horas e publica o catálogo e o site.json na Cloudflare (sem mudar o widget no ar) |
+| `.github/workflows/publicar.yml` | **Publica o chat**: ao enviar arquivos, cria versões de teste; no botão "Run workflow" (modo publicar), coloca no ar |
+| `worker/src/site.js` | Busca no texto completo do site e leitura de uma página inteira |
+| `worker/src/responses.js` | Conexão com a OpenAI que aceita raciocínio junto com as ferramentas (Responses API) |
+| `worker/src/roteador.js` | Escolhe o modelo rápido ou o forte a cada mensagem |
 | `worker/` | Backend: guarda a chave da API e executa o agente |
 | `worker/src/prompt.js` | **As regras de atendimento do agente** |
 | `worker/quinto-chat-worker.js` | Backend em arquivo único, para colar no painel da Cloudflare |
@@ -68,7 +73,7 @@ A saída mostra de qual tag do feed saiu cada campo. Se algum campo importante a
 2. **Settings → Pages**: Source = *Deploy from a branch*, branch `main`, pasta `/ (root)`.
 3. **Settings → Secrets and variables → Actions → New repository secret**: nome `FEED_URL`, valor = URL do feed.
 4. **Actions → Atualizar catálogo do chat → Run workflow**.
-5. Confira: `https://corretorquinto.github.io/quinto-chat/catalogo/catalogo.json`
+5. Confira: `https://quinto-chat.pages.dev/catalogo/catalogo.json`
 
 O catálogo se atualiza sozinho a cada 3 horas. Se o feed vier vazio ou quebrado, o catálogo anterior continua no ar.
 
@@ -136,7 +141,7 @@ Se editar algo em `worker/src`, gere o arquivo único de novo com:
 No campo de **scripts do cabeçalho**, acrescente (troque o endereço do Worker):
 
 ```html
-<script src="https://corretorquinto.github.io/quinto-chat/widget/quinto-chat.js" charset="utf-8" data-api="https://quinto-chat.SEU-USUARIO.workers.dev" defer></script>
+<script src="https://quinto-chat.pages.dev/widget/quinto-chat.js" charset="utf-8" data-api="https://quinto-chat.SEU-USUARIO.workers.dev" defer></script>
 ```
 
 A linha não tem barra invertida, então o ImobiBrasil não a corrompe. O `charset="utf-8"` garante os acentos, já que o site é ISO-8859-1. Por estar no cabeçalho, o chat aparece em todas as páginas, inclusive `/cat/`. O botão fica no canto inferior **direito**, porque o botão verde do WhatsApp do ImobiBrasil fica no esquerdo.
@@ -162,7 +167,7 @@ O evento `whatsapp_click` do dataLayer continua igual, com um parâmetro a mais:
 
 ### 7. Testar antes de divulgar
 
-O endereço `https://corretorquinto.github.io/quinto-chat/widget/demo.html?api=https://quinto-chat.SEU-USUARIO.workers.dev` conversa com o agente de verdade. As fichas só são enviadas a partir do seu site, onde estão os formulários do ImobiBrasil. Sem o `?api=`, a página roda em modo demonstração.
+O endereço `https://quinto-chat.pages.dev/widget/demo.html?api=https://quinto-chat.SEU-USUARIO.workers.dev` conversa com o agente de verdade. As fichas só são enviadas a partir do seu site, onde estão os formulários do ImobiBrasil. Sem o `?api=`, a página roda em modo demonstração.
 
 ---
 
@@ -193,15 +198,16 @@ Regras: o balão fica na tela até a pessoa clicar ou fechar no X. Fechou no X: 
 
 ## Conversa longa e limites
 
-O atendimento ideal leva de 3 a 6 mensagens até o visitante deixar o contato (2 a 4 minutos). O custo depende do número de mensagens, não do tempo no site.
+O agente atende como consultor de vendas: entende o que o visitante procura, argumenta com os dados do anúncio e do bairro e sugere alternativas. Ele mesmo decide a hora de oferecer o corretor, pelos sinais da conversa (visita, proposta, negociação, dúvida que só o corretor responde, nada serviu, pedido para falar com uma pessoa), sem insistir quando o visitante recusa. O custo depende do número de mensagens, não do tempo no site.
 
 | Quando | O que acontece |
 |---|---|
-| 6ª e 11ª mensagem, sem contato ainda | O agente responde a dúvida e, na mesma resposta, oferece que o corretor Antônio Quinto continue o atendimento, já com a ficha certa ou o WhatsApp preenchidos |
-| Depois da 15ª mensagem | O chat para de responder naquela visita e mostra a ficha "Falar com o corretor" com o resumo do que a pessoa perguntou (vai para o Fale Conosco, ou para o formulário do imóvel se ela estiver na página de um imóvel), com opção de WhatsApp |
-| Mais de 20 mensagens em 10 minutos ou 40 no dia, da mesma conexão | O Worker recusa e indica o WhatsApp (proteção contra robôs; aproximada, por servidor do Cloudflare) |
+| 10ª e 15ª mensagem, sem contato ainda | Lembrete para o agente avaliar se é um bom momento de oferecer o corretor; se o visitante ainda estiver explorando, ele continua ajudando |
+| Visitante volta depois de 6 horas ou mais | O agente é avisado, cumprimenta e busca de novo antes de afirmar que um imóvel continua à venda |
+| Depois da 30ª mensagem | O chat para de responder naquela visita e mostra a ficha "Falar com o corretor" com o resumo do que a pessoa perguntou (vai para o Fale Conosco, ou para o formulário do imóvel se ela estiver na página de um imóvel), com opção de WhatsApp |
+| Mais de 30 mensagens em 10 minutos ou 100 no dia, da mesma conexão | O Worker recusa e indica o WhatsApp (proteção contra robôs; aproximada, por servidor do Cloudflare) |
 
-Os números ficam em `LIMITE_CONVERSA` e `EMPURRAO_EM` (`worker/src/index.js`), `LIMITE` e `LIMITE_DIA` (mesmo arquivo) e `LIMITE_CONVERSA` em `widget/quinto-chat.js`.
+Os números ficam em `LIMITE_CONVERSA` e `LEMBRETES_EM` (`worker/src/index.js`), `LIMITE` e `LIMITE_DIA` (mesmo arquivo) e `LIMITE_CONVERSA` em `widget/quinto-chat.js`.
 
 ## Medição no GA4 (via GTM)
 
@@ -216,7 +222,8 @@ O chat envia ao `dataLayer` o evento `quinto_chat`, com o parâmetro `quinto_cha
 | `lead_enviado` | **Enviou o formulário do site.** Este é o lead (`quinto_chat_origem`: fale_conosco ou informacoes_imovel) |
 | `whatsapp` | Abriu o WhatsApp pelo chat (`quinto_chat_lead`: "sim" se o contato foi registrado) |
 | `formulario_indisponivel` | O formulário do site não carregou e o chat ofereceu o WhatsApp |
-| `limite_conversa` | A conversa chegou a 15 mensagens e foi entregue ao corretor |
+| `limite_conversa` | A conversa chegou a 30 mensagens e foi entregue ao corretor |
+| `nova_conversa` | O visitante tocou em "Nova conversa" |
 | `microfone` | Usou o microfone para falar em vez de digitar |
 | `calculadora` | Clicou em "Simule seu financiamento" na ficha de busca |
 | `balao_exibido` / `balao_clicado` / `balao_fechado` | Balão de convite mostrado, clicado ou fechado no X (`quinto_chat_balao`: imovel, tres_imoveis, lista, artigo_rua, artigo_bairro, artigo, saida, geral) |
@@ -254,7 +261,8 @@ No GTM: acionador **Evento personalizado** `quinto_chat` + tag **Evento do GA4**
 
 - O Worker **não grava** conversas nem dados pessoais: registra só quais ferramentas foram usadas.
 - Nome, telefone e e-mail só são digitados nas fichas e seguem pelos formulários do próprio site, como qualquer contato do ImobiBrasil.
-- A conversa fica no navegador do visitante só enquanto a aba está aberta.
+- A conversa fica guardada só no navegador do visitante, por 30 dias desde a última mensagem, e vale em todas as abas (quem fecha a aba ou abre um imóvel em outra aba continua de onde parou). O botão "Nova conversa" apaga tudo. Nome, telefone e e-mail digitados nas fichas ficam só na aba aberta, nunca nos 30 dias.
+- Ao reabrir uma conversa antiga, os cartões de imóvel são conferidos com o catálogo do dia (preço, foto) e quem saiu do site aparece como "Saiu do site".
 - As mensagens da conversa passam pela API do provedor de IA escolhido para gerar as respostas. Antes de trocar de provedor, confira na política dele onde os dados são processados (LGPD).
 
 ## Limitações conhecidas
@@ -267,11 +275,36 @@ No GTM: acionador **Evento personalizado** `quinto_chat` + tag **Evento do GA4**
 
 - `python testes/test_catalogo.py`: 10 testes do gerador do catálogo (leitura do site, sem rede).
 - `cd worker && npm run teste`: 45 testes do backend com a API simulada.
-- `node testes/servidor-e2e.mjs` e, em outro terminal, `python testes/e2e.py`: 55 verificações de ponta a ponta no Chrome, com réplicas exatas dos formulários do ImobiBrasil (mesmos campos, validações e codificação ISO-8859-1). Cobrem as fichas, o preenchimento do Fale Conosco e do formulário do imóvel, o código anti-robô, o WhatsApp Lead (inclusive a janelinha no celular, sem o botão do chat por cima) e a tag v3.
+- `node testes/servidor-e2e.mjs` e, em outro terminal, `python testes/e2e.py`: 57 verificações de ponta a ponta no Chrome, com réplicas exatas dos formulários do ImobiBrasil (mesmos campos, validações e codificação ISO-8859-1). Cobrem as fichas, o preenchimento do Fale Conosco e do formulário do imóvel, o código anti-robô, o WhatsApp Lead (inclusive a janelinha no celular, sem o botão do chat por cima) e a tag v3.
+
+## Publicação (versão 3)
+
+Tudo é publicado pelo GitHub, sem colar código no painel da Cloudflare. Precisa de um único segredo no repositório: **Settings → Secrets and variables → Actions → `CLOUDFLARE_API_TOKEN`** (chave "Quinto Chat - publicacao pelo GitHub", só com permissão de Workers e Pages). A chave da OpenAI continua só na Cloudflare.
+
+1. **Enviar os arquivos** para o GitHub (como de costume). O robô "Publicar o chat" roda sozinho, passa nos testes e cria as **versões de teste**, sem mexer no site:
+   - Worker com o forte = Luna: `https://luna-quinto-imoveis-chat.corretor-quintobrb.workers.dev`
+   - Worker com o forte = Sol: `https://sol-quinto-imoveis-chat.corretor-quintobrb.workers.dev`
+   - Widget: `https://teste.quinto-chat.pages.dev/widget/quinto-chat.js`
+2. **Colocar no ar:** Actions → **Publicar o chat** → **Run workflow** → modo **publicar**.
+3. **Catálogo:** o robô "Atualizar catálogo do chat" roda a cada 3 horas e publica `catalogo.json` e `site.json` em `https://quinto-chat.pages.dev/catalogo/`. Ele republica o widget que já está no ar, então um widget novo só entra no passo 2.
+
+Modelos (em `worker/wrangler.toml`): `OPENAI_MODELO` (rápido, raciocínio `low`) e `OPENAI_MODELO_FORTE` (forte, raciocínio `medium`). `ROTEADOR = "auto"` escolhe a cada mensagem; `"rapido"` ou `"forte"` fixam um só. `OPENAI_API = "chat"` volta à conexão antiga, sem raciocínio.
 
 ## Histórico de versões
 
-- **2.1.2 (28/11/2026):** no celular, o botão do chat ficava por cima do botão de enviar da janelinha do WhatsApp Lead. Agora, enquanto essa janelinha estiver aberta, o botão e o balão do chat somem; quando ela fecha, voltam sozinhos.
+- **3.0 (29/11/2026) — super inteligente:**
+  - **Site inteiro:** o gerador lê todas as páginas do mapa do site (artigos, bairros, catálogos, páginas institucionais) e guarda o texto completo no `site.json`, junto com as descrições inteiras dos anúncios. O chat busca em todo esse texto (`consultar_site`) e pode ler uma página inteira (`ler_pagina`), inclusive um artigo publicado depois da última atualização. Quando não encontra, diz que não achou no site e oferece o corretor Antônio Quinto.
+  - **Raciocínio com ferramentas:** a conexão com a OpenAI passou para a Responses API. Se ela recusar, o chat responde pelo modo antigo, sem raciocínio, e não tenta de novo por 1 hora.
+  - **Dois modelos:** perguntas diretas no modelo rápido; comparar imóveis, orientar, objeções e dúvidas de compra no modelo forte.
+  - **Vendedor consultivo:** tom profissional e tranquilo; escuta antes de oferecer; honesto quando um imóvel não atende.
+  - **Aviso de novos imóveis:** quando entende o perfil, o chat oferece uma vez que o corretor avise quando entrar um imóvel assim. A ficha de busca vem com a caixa "Quero receber novos imóveis com este perfil" marcada, e a mensagem que cai no CRM diz isso.
+  - **Perfil no pedido do imóvel:** o pedido de visita ou proposta leva uma linha "Meu perfil: …" com o que o visitante procura, para montar o perfil de busca no CRM.
+  - **Espera:** se a resposta demorar, aparece "Procurando as melhores opções para você…" aos 3 s, "Analisando os detalhes, só mais um instante…" aos 10 s e "Ainda verificando, já te respondo…" aos 25 s.
+  - **Publicação pelo GitHub**, com versões de teste antes de ir ao ar (veja "Publicação").
+  - "Mais de 18 anos de mercado em Niterói".
+
+- **2.2 (28/11/2026):** atendimento de consultor de vendas (entende a necessidade, argumenta, compara e sugere alternativas); o próprio agente decide quando oferecer o corretor, com lembretes na 10ª e na 15ª mensagem; limite de 30 mensagens por conversa (30 a cada 10 minutos e 100 por dia por conexão); conversa guardada por 30 dias em todas as abas, com botão "Nova conversa", marca de conversa retomada e cartões conferidos com o catálogo; o agente sabe quando o visitante voltou depois de um tempo. Raciocínio da IA configurável (`OPENAI_ESFORCO`), com volta automática para "none" se a API recusar: o `gpt-6-luna` não aceita raciocínio junto com ferramentas no `/v1/chat/completions` (só no `/v1/responses`), então segue com "none". O `/saude` mostra a versão e o raciocínio. `ferramentas/escapar_acentos.py` deixa o widget só com ASCII depois de cada edição.
+- **2.1.2 (28/11/2026):** no celular, o botão do chat ficava por cima do botão de enviar da janelinha do WhatsApp Lead. Agora o chat só sai da tela quando o visitante toca no botão do WhatsApp e a janelinha abre; quando ela fecha, o botão do chat volta sozinho. O widget e o catálogo passam a ser servidos pela Cloudflare Pages (`https://quinto-chat.pages.dev`), porque o GitHub Pages saiu do ar; o widget acha o catálogo no mesmo endereço de onde foi carregado. O robô do catálogo publica na Cloudflare quando os segredos `CLOUDFLARE_API_TOKEN` e `CLOUDFLARE_ACCOUNT_ID` estão cadastrados no repositório. O arquivo do widget passa a ter só caracteres ASCII (acentos escritos como `\u00E1`), para os acentos aparecerem certos no site em ISO-8859-1 mesmo quando o servidor não informa a codificação.
 - **2.1.1 (10/11/2026):** links que o agente escreve no formato `[texto](endereço)` aparecem como texto clicável, sem colchetes.
 - **2.1 (10/11/2026):** leitura do site conferida nas páginas reais (links com hífen, imóvel sem código de referência, descrição e características da página, artigos com o título certo). Na página de um imóvel, o Worker lê a página na hora (`worker/src/aovivo.js`): preço, condomínio, IPTU, endereço, descrição e características atualizados, inclusive de imóvel recém-cadastrado (`LER_PAGINA_AO_VIVO` = "nao" desliga). Busca por rua (pelo endereço ou pela rua citada no anúncio). O catálogo passa a registrar a data em que cada imóvel entrou no site e os que saíram (`historico_desde`, `desde`, `sairam`); a ferramenta `imoveis_que_sairam` responde sobre eles, sempre como "saiu do site" (vendido ou retirado).
 - **2.0 (10/11/2026):** o catálogo passa a ter tudo o que está à venda no site: além do feed (que vinha com 55 de 85 imóveis), o gerador lê a listagem do próprio site e acrescenta o que falta, em qualquer cidade; guarda também o resumo das páginas e dos artigos do blog. O agente ganhou: busca por cidade, "mais recentes primeiro", a ferramenta `consultar_site` (responde sobre blog, bairros, financiamento, o corretor, com o link) e o trecho do texto da página em que o visitante está. O microfone não corta mais nas pausas: ouve até a pessoa tocar de novo ou ficar 5 segundos em silêncio (`data-mic-pausa-segundos`). O `/saude` do Worker mostra de onde vieram os imóveis (`fontes`) e quantas páginas do site o agente conhece.
