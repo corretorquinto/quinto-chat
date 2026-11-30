@@ -304,7 +304,7 @@
     montarConversa();
     atualizarCartoes();
     // depois que o visitante j\u00E1 abriu o chat, o bot\u00E3o para de pular
-    if (estado.abriu) lancador.classList.add("calmo");
+    if (estado.abriu) lancador.classList.remove("calmo");
     var entregou = aplicarEntrega();
     if (entregou) {
       estado.chamou = true;
@@ -385,7 +385,7 @@
     lancador.hidden = true;
     dica.hidden = true;
     lancador.setAttribute("aria-expanded", "true");
-    lancador.classList.add("calmo");
+    lancador.classList.remove("calmo");
     estado.abriu = true;
     abriuNestaPagina = true; // s\u00F3 vale enquanto a pessoa est\u00E1 nesta p\u00E1gina (n\u00E3o fica guardado na aba)
     estado.dicaVista = true;
