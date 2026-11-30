@@ -133,7 +133,7 @@ const FERRAMENTAS = [
   {
     name: "abrir_ficha_busca",
     description:
-      "Mostra ao visitante a ficha de BUSCA PERSONALIZADA, para quem quer COMPRAR e não encontrou o imóvel no site: o Antônio procura no mercado. Use quando a busca não encontrar nada, quando nenhum imóvel mostrado servir ou quando o visitante pedir. Preencha com tudo o que o visitante já contou; nome, telefone e e-mail ele mesmo digita na ficha.",
+      "Mostra ao visitante a ficha de BUSCA PERSONALIZADA, para quem quer COMPRAR e não encontrou o imóvel no site: o Antônio procura no mercado. Use quando a busca não encontrar nada, quando nenhum imóvel mostrado servir, quando o visitante pedir ou quando ele aceitar receber novos imóveis com o perfil dele. NÃO use para negociar preço, propor valor ou visitar um imóvel do catálogo: nesses casos use contato_imovel. Preencha com tudo o que o visitante já contou; nome, telefone e e-mail ele mesmo digita na ficha.",
     input_schema: {
       type: "object",
       properties: {
@@ -190,7 +190,7 @@ const FERRAMENTAS = [
   {
     name: "contato_imovel",
     description:
-      "Prepara o envio do interesse do visitante num imóvel ESPECÍFICO do catálogo (agendar visita, fazer proposta ou pedir mais informações) pelo formulário da página desse imóvel. O pedido cai no CRM ligado ao imóvel. Nome, telefone e e-mail o visitante digita.",
+      "Prepara o envio do interesse do visitante num imóvel ESPECÍFICO do catálogo (agendar visita, fazer ou negociar proposta de valor, condição de pagamento ou pedir mais informações) pelo formulário da página desse imóvel. Se ele achou caro ou quer negociar, use interesse 'proposta'. O pedido cai no CRM ligado ao imóvel. Nome, telefone e e-mail o visitante digita.",
     input_schema: {
       type: "object",
       properties: {

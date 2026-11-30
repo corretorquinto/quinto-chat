@@ -229,3 +229,34 @@ test("Worker: aviso de novos imóveis marca a caixa na ficha e o perfil vai no p
   assert.match(e.acao.mensagem, /Meu perfil: Apartamento de 3 quartos em Icaraí até R\$ 950\.000/);
   assert.ok(e.acao.mensagem.length <= 800);
 });
+
+test("acentos: página em ISO-8859-1 lida ao vivo sai certa, com ou sem charset no cabeçalho", async () => {
+  const { decodificar } = await import("../worker/src/site.js");
+  const latin1 = Uint8Array.from(Buffer.from("<html><head><meta charset=\"iso-8859-1\"></head><body><h1>Notícias</h1><p>Imóvel em Icaraí, condomínio e IPTU.</p></body></html>", "latin1"));
+  assert.match(decodificar(latin1, "text/html"), /Imóvel em Icaraí, condomínio/);
+  const semMeta = Uint8Array.from(Buffer.from("<p>Imóvel à venda</p>", "latin1"));
+  assert.match(decodificar(semMeta, ""), /Imóvel à venda/); // não é UTF-8 válido: usa o padrão do site
+  const utf8 = Uint8Array.from(Buffer.from("<p>Imóvel à venda</p>", "utf8"));
+  assert.match(decodificar(utf8, "text/html; charset=utf-8"), /Imóvel à venda/);
+  const r = await lerPaginaDoSite([], `${SITE}/noticias/artigo-latin1-1`, "quintoimoveis.com.br", async () => new Response(latin1, { headers: { "content-type": "text/html" } }));
+  assert.equal(r.texto, "Imóvel em Icaraí, condomínio e IPTU.");
+  assert.doesNotMatch(r.texto, /Ã|�/);
+});
+
+test("instruções: só venda de imóveis prontos; aluguel, planta e outros serviços não são oferecidos", async () => {
+  const { INSTRUCOES } = await import("../worker/src/prompt.js");
+  assert.match(INSTRUCOES, /O que a Quinto Imóveis NÃO FAZ, por enquanto: aluguel \(inclusive por temporada\), lançamentos e imóveis na planta/);
+  assert.match(INSTRUCOES, /Nunca invente um serviço/);
+  assert.match(INSTRUCOES, /Isso vale para SERVIÇOS/);
+});
+
+test("instruções: imóveis a partir de R$ 200 mil e comissão só com o corretor; modelo forte publicado = Sol", async () => {
+  const { INSTRUCOES } = await import("../worker/src/prompt.js");
+  assert.match(INSTRUCOES, /imóveis a partir de R\$ 200\.000/);
+  assert.match(INSTRUCOES, /não abra a busca personalizada para valores abaixo de R\$ 200\.000/);
+  assert.match(INSTRUCOES, /Comissão e honorários do corretor: não informe valores/);
+  const fs = await import("node:fs");
+  const toml = fs.readFileSync(new URL("../worker/wrangler.toml", import.meta.url), "utf8");
+  assert.match(toml, /^OPENAI_MODELO_FORTE = "gpt-6-sol"$/m);
+  assert.match(toml, /^OPENAI_MODELO = "gpt-6-luna"$/m);
+});

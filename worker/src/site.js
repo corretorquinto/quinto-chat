@@ -133,7 +133,8 @@ export async function lerPaginaDoSite(paginas, url, dominio = "quintoimoveis.com
       cf: { cacheTtl: 900, cacheEverything: true },
     });
     if (!resp.ok) return { erro: `A página não abriu (HTTP ${resp.status}).` };
-    const { titulo, texto } = textoDaPagina(await resp.text());
+    const html = decodificar(await resp.arrayBuffer(), resp.headers.get("content-type") || "");
+    const { titulo, texto } = textoDaPagina(html);
     if (!texto) return { erro: "A página não tem texto para ler." };
     return { titulo, url: endereco, texto: cortar(texto), fonte: "ao_vivo" };
   } catch (e) {
@@ -141,11 +142,29 @@ export async function lerPaginaDoSite(paginas, url, dominio = "quintoimoveis.com
   }
 }
 
+// O site do ImobiBrasil é ISO-8859-1 e nem sempre informa isso no cabeçalho: descobre a
+// codificação (cabeçalho, <meta charset> ou tentativa em UTF-8) para os acentos saírem certos.
+export function decodificar(bytes, tipo = "") {
+  const u8 = bytes instanceof Uint8Array ? bytes : new Uint8Array(bytes);
+  let cs = (tipo.match(/charset=["']?([\w-]+)/i) || [])[1];
+  if (!cs) {
+    const inicio = new TextDecoder("latin1").decode(u8.slice(0, 4096));
+    cs = (inicio.match(/<meta[^>]+charset=["']?([\w-]+)/i) || [])[1];
+  }
+  cs = String(cs || "").toLowerCase();
+  if (/8859-1|latin1|1252/.test(cs)) return new TextDecoder("windows-1252").decode(u8);
+  try {
+    return new TextDecoder("utf-8", { fatal: true }).decode(u8);
+  } catch {
+    return new TextDecoder("windows-1252").decode(u8); // não era UTF-8: é o padrão do site
+  }
+}
+
 function cortar(t) {
   return t.length > PAGINA_MAX ? t.slice(0, PAGINA_MAX).replace(/\s+\S*$/, "") + "…" : t;
 }
 
-const CORTES = ["Outras Notícias", "Procurando por\n", "Pesquisa por valor", "Esse site utiliza cookies", "Olá, Tudo bem?", "Posso ajudar com alguma informa"];
+const CORTES = ["Outras Notícias", "Procurando por\n", "Pesquisa por valor", "Esse site utiliza cookies", "Olá, Tudo bem?", "Posso ajudar com alguma informa", "Repita o C", "Quer Comprar, Vender ou"];
 
 const ENTIDADES = { amp: "&", lt: "<", gt: ">", quot: '"', apos: "'", nbsp: " " };
 function desfazerEntidades(t) {
@@ -171,6 +190,8 @@ export function textoDaPagina(html) {
   let corpo = h1 ? html.slice(h1.index + h1[0].length) : html.replace(/<head\b[\s\S]*?<\/head>/i, " ");
   corpo = corpo
     .replace(/<(script|style|noscript|svg|template)\b[\s\S]*?<\/\1>/gi, " ")
+    // negrito, link, itálico... não quebram o parágrafo
+    .replace(/<\/?(?:b|strong|i|em|u|a|span|small|font|sup|sub|abbr|mark|label)\b[^>]*>/gi, " ")
     .replace(/<!--[\s\S]*?-->/g, " ")
     .replace(/<[^>]+>/g, "\n");
   corpo = desfazerEntidades(corpo).replace(/ /g, " ").replace(/[ \t\r\f\v]+/g, " ").replace(/ ?\n ?/g, "\n").replace(/\n{2,}/g, "\n");
@@ -182,7 +203,7 @@ export function textoDaPagina(html) {
     const k = corpo.indexOf(titulo.slice(0, 40));
     if (k >= 0 && k < titulo.length + 200) corpo = corpo.slice(k + titulo.length);
   }
-  return { titulo, texto: corpo.split("\n").map((l) => l.trim()).filter(Boolean).join("\n") };
+  return { titulo, texto: corpo.split("\n").map((l) => l.replace(/\s+/g, " ").replace(/ ([,.;:!?)])/g, "$1").trim()).filter(Boolean).join("\n") };
 }
 
 // ---------------------------------------------------------------------------------------------

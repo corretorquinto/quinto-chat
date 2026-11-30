@@ -32,7 +32,7 @@ OPENAI_MODELO = "gpt-6-luna"
 OPENAI_ESFORCO = "low"
 # Modelo forte: comparar imóveis, orientar, responder objeções, dúvidas de compra.
 # Vazio = o mesmo modelo rápido, pensando mais. Para usar o Sol: "gpt-6-sol".
-OPENAI_MODELO_FORTE = "gpt-6-luna"
+OPENAI_MODELO_FORTE = "gpt-6-sol"
 OPENAI_ESFORCO_FORTE = "medium"
 # "auto" escolhe a cada mensagem; "rapido" ou "forte" usam sempre o mesmo
 ROTEADOR = "auto"

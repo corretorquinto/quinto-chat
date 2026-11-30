@@ -1417,9 +1417,25 @@
     }
   }
 
+  // Sinais que n\u00E3o existem em ISO-8859-1 (aspas curvas, travess\u00E3o, retic\u00EAncias, emoji) chegariam ao CRM
+  // como c\u00F3digos (&#8230;): troca pelos equivalentes simples antes de enviar.
+  function paraLatin1(s) {
+    return String(s == null ? "" : s)
+      .replace(/[\u201C\u201D\u201E\u00AB\u00BB]/g, '"')
+      .replace(/[\u2018\u2019\u201A\u00B4]/g, "'")
+      .replace(/[\u2010-\u2015\u2212]/g, "-")
+      .replace(/\u2026/g, "...")
+      .replace(/[\u2022\u25CF\u25AA\u2023]/g, "-")
+      .replace(/[\u00A0\u2007\u202F]/g, " ")
+      .replace(/[\u200B-\u200D\uFE0E\uFE0F]/g, "")
+      .replace(/[\uD800-\uDBFF][\uDC00-\uDFFF]/g, "")
+      .replace(/[^\n\r\t\x20-\xFF]/g, "")
+      .replace(/ {2,}/g, " ");
+  }
+
   // O site do ImobiBrasil \u00E9 ISO-8859-1: codifica como o pr\u00F3prio navegador codificaria o formul\u00E1rio.
   function codificar(s) {
-    s = String(s == null ? "" : s);
+    s = paraLatin1(s);
     var latin = /iso-8859-1|windows-1252|latin/i.test(document.characterSet || "");
     if (!latin) return encodeURIComponent(s).replace(/%20/g, "+");
     var out = "";
@@ -1786,7 +1802,7 @@
         falhaEntrega(e);
         return;
       }
-      var v = k === "telefone" ? mascaraTelefone(e.campos.telefone) : e.campos[k];
+      var v = k === "telefone" ? mascaraTelefone(e.campos.telefone) : paraLatin1(e.campos[k]);
       if (k === "mensagem" && el.maxLength > 0 && v.length > el.maxLength) v = v.slice(0, el.maxLength - 3) + "...";
       el.value = v;
       disparar(el, "input");

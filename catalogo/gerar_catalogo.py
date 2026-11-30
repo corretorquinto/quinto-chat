@@ -599,8 +599,10 @@ CORTES_RESUMO = ("Olá, Tudo bem?", "Ol\ufffd, Tudo bem?", "Posso ajudar com alg
 # Onde o conteúdo de uma página termina e começam os blocos repetidos do modelo do site
 CORTES_TEXTO = CORTES_RESUMO + (
     "Outras Notícias", "Outras Not�cias", "Procurando por\n", "Pesquisa por valor",
-    "Esse site utiliza cookies",
+    "Esse site utiliza cookies", "Repita o C", "Quer Comprar, Vender ou",
 )
+# Etiquetas "de linha" (negrito, link, itálico...) não quebram o parágrafo: viram espaço
+RE_INLINE = re.compile(r"(?i)</?(?:b|strong|i|em|u|a|span|small|font|sup|sub|abbr|mark|label)\b[^>]*>")
 LIMITE_TEXTO_PAGINA = 15000  # texto completo guardado por página (artigos longos passam de 10 mil)
 
 # Endereços do mapa do site que não são conteúdo para o chat: imóveis (já estão no catálogo),
@@ -611,13 +613,14 @@ SITEMAP_IGNORAR = re.compile(r"^/(imovel|condominio|buscar|bairro/[a-z\-]+/[a-z0
 def conteudo_da_pagina(pagina, limite=900, limite_texto=LIMITE_TEXTO_PAGINA):
     """(título, resumo, texto completo) de uma página do site.
     O texto completo vai até o fim do conteúdo (antes de "Outras Notícias", rodapé e avisos)."""
-    titulo, corpo, h1 = _titulo_e_corpo(pagina)
+    titulo, corpo, h1 = _titulo_e_corpo(RE_INLINE.sub(" ", pagina))
     texto = corpo
     for c in CORTES_TEXTO:
         k = texto.find(c)
         if k >= 0:
             texto = texto[:k]
-    linhas = [re.sub(r"\s+", " ", l).strip(" -") for l in texto.split("\n")]
+    # cada linha é conferida sozinha: uma página pode ter um trecho com acento embaralhado ("CÃ³digo")
+    linhas = [re.sub(r" ([,.;:!?)])", r"\1", re.sub(r"\s+", " ", corrigir_codificacao(l))).strip(" -") for l in texto.split("\n")]
     texto = "\n".join(l for l in linhas if l)
     if len(texto) > limite_texto:
         texto = texto[:limite_texto].rsplit(" ", 1)[0] + "…"

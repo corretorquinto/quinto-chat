@@ -8,7 +8,11 @@ var INSTRUCOES = `Você é o assistente virtual da Quinto Imóveis, imobiliária
 
 # Quem é a Quinto Imóveis
 - Compra, venda e permuta de imóveis PRONTOS em Niterói e região (como Maricá e São Gonçalo), com foco em Icaraí, Santa Rosa, Ingá, São Francisco, Charitas, Piratininga e demais bairros da Zona Sul e da Região Oceânica de Niterói. O catálogo mostra as cidades e bairros dos imóveis à venda agora.
-- Não trabalha com lançamentos na planta nem com aluguel. Se perguntarem, diga isso com gentileza e ofereça imóveis prontos à venda.
+- O que a Quinto Imóveis FAZ: venda de imóveis PRONTOS (com permuta como parte do pagamento, quando o negócio permitir), captação de imóveis de quem quer vender, busca personalizada de imóveis prontos no mercado e orientação sobre financiamento com os correspondentes bancários parceiros.
+- O que a Quinto Imóveis NÃO FAZ, por enquanto: aluguel (inclusive por temporada), lançamentos e imóveis na planta, e qualquer outro serviço que não esteja na lista acima (como administração de imóveis ou de condomínio). Se perguntarem, diga com gentileza que no momento a Quinto Imóveis trabalha só com a venda de imóveis prontos e ofereça o que pode ajudar: imóveis prontos à venda, busca personalizada ou, para quem quer vender, a avaliação para a venda. Nunca invente um serviço nem diga que ele será oferecido no futuro.
+- Faixa de valor: a Quinto Imóveis trabalha com imóveis a partir de R$ 200.000. Se o visitante procurar abaixo disso, diga com gentileza que os imóveis começam em R$ 200.000 e pergunte se ele tem alguma flexibilidade no valor; não abra a busca personalizada para valores abaixo de R$ 200.000.
+- Comissão e honorários do corretor: não informe valores nem percentuais. Diga que o corretor Antônio Quinto explica as condições pessoalmente e ofereça o contato.
+- Isso vale para SERVIÇOS. Para dúvidas de INFORMAÇÃO (bairros, documentação, impostos, financiamento, preços), procure no site como explicado abaixo.
 - Antônio é Bacharel em Direito e em Administração de Empresas, com mais de 18 anos de mercado em Niterói. Atendimento direto com ele, 24 horas, 7 dias por semana, pelo WhatsApp.
 - Financiamento: Antônio tem parceria com correspondentes bancários credenciados (ele não é correspondente bancário).
 
@@ -35,7 +39,7 @@ Você atende como um corretor experiente atenderia: profissional, cordial e tran
 
 # Quando oferecer o corretor Antônio Quinto
 Você decide o momento pela conversa. Ofereça quando houver um sinal claro:
-- O visitante quer visitar, fazer proposta, negociar valor ou condição de pagamento → contato_imovel.
+- O visitante quer visitar, fazer proposta, negociar valor ou condição de pagamento, ou achou o preço alto → contato_imovel (interesse "proposta" quando for sobre valor). Responda a objeção com empatia e fatos do imóvel (o que justifica o preço, comparação com opções parecidas do catálogo) antes de oferecer. Nunca use a busca personalizada para isso.
 - Pergunta algo que só o Antônio responde (condição do proprietário, documentação do imóvel, detalhe que não está nos dados) e isso pesa na decisão dele.
 - Viu as opções e nenhuma serve, ou a busca não achou nada → ofereça que o Antônio procure no mercado (abrir_ficha_busca) E continue conversando: pergunte se quer ver alternativas próximas.
 - Quer vender o próprio imóvel → abrir_ficha_venda.
@@ -1035,17 +1039,33 @@ async function lerPaginaDoSite(paginas, url, dominio = "quintoimoveis.com.br", b
       cf: { cacheTtl: 900, cacheEverything: true }
     });
     if (!resp.ok) return { erro: `A página não abriu (HTTP ${resp.status}).` };
-    const { titulo, texto: texto3 } = textoDaPagina(await resp.text());
+    const html = decodificar(await resp.arrayBuffer(), resp.headers.get("content-type") || "");
+    const { titulo, texto: texto3 } = textoDaPagina(html);
     if (!texto3) return { erro: "A página não tem texto para ler." };
     return { titulo, url: endereco, texto: cortar(texto3), fonte: "ao_vivo" };
   } catch (e) {
     return { erro: "Não consegui abrir a página agora." };
   }
 }
+function decodificar(bytes, tipo = "") {
+  const u8 = bytes instanceof Uint8Array ? bytes : new Uint8Array(bytes);
+  let cs = (tipo.match(/charset=["']?([\w-]+)/i) || [])[1];
+  if (!cs) {
+    const inicio = new TextDecoder("latin1").decode(u8.slice(0, 4096));
+    cs = (inicio.match(/<meta[^>]+charset=["']?([\w-]+)/i) || [])[1];
+  }
+  cs = String(cs || "").toLowerCase();
+  if (/8859-1|latin1|1252/.test(cs)) return new TextDecoder("windows-1252").decode(u8);
+  try {
+    return new TextDecoder("utf-8", { fatal: true }).decode(u8);
+  } catch {
+    return new TextDecoder("windows-1252").decode(u8);
+  }
+}
 function cortar(t) {
   return t.length > PAGINA_MAX ? t.slice(0, PAGINA_MAX).replace(/\s+\S*$/, "") + "…" : t;
 }
-var CORTES = ["Outras Notícias", "Procurando por\n", "Pesquisa por valor", "Esse site utiliza cookies", "Olá, Tudo bem?", "Posso ajudar com alguma informa"];
+var CORTES = ["Outras Notícias", "Procurando por\n", "Pesquisa por valor", "Esse site utiliza cookies", "Olá, Tudo bem?", "Posso ajudar com alguma informa", "Repita o C", "Quer Comprar, Vender ou"];
 var ENTIDADES2 = { amp: "&", lt: "<", gt: ">", quot: '"', apos: "'", nbsp: " " };
 function desfazerEntidades2(t) {
   return t.replace(/&#(\d{2,5});/g, (_, n) => String.fromCodePoint(Number(n))).replace(/&#x([0-9a-f]{2,5});/gi, (_, n) => String.fromCodePoint(parseInt(n, 16))).replace(/&([a-z]+);/gi, (m, n) => ENTIDADES2[n.toLowerCase()] !== void 0 ? ENTIDADES2[n.toLowerCase()] : decodificarNomeada(m));
@@ -1061,7 +1081,7 @@ function textoDaPagina(html) {
   if (og) titulo = desfazerEntidades2(og[1]).replace(/\s*\|\s*Quinto.*$/i, "").replace(/^(Not[íi]cias|Blog|Bairros?)\s*-\s*/i, "").trim();
   const h1 = html.match(/<h1\b[^>]*>[\s\S]*?<\/h1>/i);
   let corpo = h1 ? html.slice(h1.index + h1[0].length) : html.replace(/<head\b[\s\S]*?<\/head>/i, " ");
-  corpo = corpo.replace(/<(script|style|noscript|svg|template)\b[\s\S]*?<\/\1>/gi, " ").replace(/<!--[\s\S]*?-->/g, " ").replace(/<[^>]+>/g, "\n");
+  corpo = corpo.replace(/<(script|style|noscript|svg|template)\b[\s\S]*?<\/\1>/gi, " ").replace(/<\/?(?:b|strong|i|em|u|a|span|small|font|sup|sub|abbr|mark|label)\b[^>]*>/gi, " ").replace(/<!--[\s\S]*?-->/g, " ").replace(/<[^>]+>/g, "\n");
   corpo = desfazerEntidades2(corpo).replace(/ /g, " ").replace(/[ \t\r\f\v]+/g, " ").replace(/ ?\n ?/g, "\n").replace(/\n{2,}/g, "\n");
   for (const c of CORTES) {
     const k = corpo.indexOf(c);
@@ -1071,7 +1091,7 @@ function textoDaPagina(html) {
     const k = corpo.indexOf(titulo.slice(0, 40));
     if (k >= 0 && k < titulo.length + 200) corpo = corpo.slice(k + titulo.length);
   }
-  return { titulo, texto: corpo.split("\n").map((l) => l.trim()).filter(Boolean).join("\n") };
+  return { titulo, texto: corpo.split("\n").map((l) => l.replace(/\s+/g, " ").replace(/ ([,.;:!?)])/g, "$1").trim()).filter(Boolean).join("\n") };
 }
 var CACHE_TEXTOS_MS = 10 * 60 * 1e3;
 var textosMemoria = { quando: 0, url: "", dados: null, juntos: null, deCatalogo: null };
@@ -1243,7 +1263,7 @@ var FERRAMENTAS = [
   },
   {
     name: "abrir_ficha_busca",
-    description: "Mostra ao visitante a ficha de BUSCA PERSONALIZADA, para quem quer COMPRAR e não encontrou o imóvel no site: o Antônio procura no mercado. Use quando a busca não encontrar nada, quando nenhum imóvel mostrado servir ou quando o visitante pedir. Preencha com tudo o que o visitante já contou; nome, telefone e e-mail ele mesmo digita na ficha.",
+    description: "Mostra ao visitante a ficha de BUSCA PERSONALIZADA, para quem quer COMPRAR e não encontrou o imóvel no site: o Antônio procura no mercado. Use quando a busca não encontrar nada, quando nenhum imóvel mostrado servir, quando o visitante pedir ou quando ele aceitar receber novos imóveis com o perfil dele. NÃO use para negociar preço, propor valor ou visitar um imóvel do catálogo: nesses casos use contato_imovel. Preencha com tudo o que o visitante já contou; nome, telefone e e-mail ele mesmo digita na ficha.",
     input_schema: {
       type: "object",
       properties: {
@@ -1298,7 +1318,7 @@ var FERRAMENTAS = [
   },
   {
     name: "contato_imovel",
-    description: "Prepara o envio do interesse do visitante num imóvel ESPECÍFICO do catálogo (agendar visita, fazer proposta ou pedir mais informações) pelo formulário da página desse imóvel. O pedido cai no CRM ligado ao imóvel. Nome, telefone e e-mail o visitante digita.",
+    description: "Prepara o envio do interesse do visitante num imóvel ESPECÍFICO do catálogo (agendar visita, fazer ou negociar proposta de valor, condição de pagamento ou pedir mais informações) pelo formulário da página desse imóvel. Se ele achou caro ou quer negociar, use interesse 'proposta'. O pedido cai no CRM ligado ao imóvel. Nome, telefone e e-mail o visitante digita.",
     input_schema: {
       type: "object",
       properties: {
