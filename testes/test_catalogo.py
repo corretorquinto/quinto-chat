@@ -155,7 +155,7 @@ class Listagem(unittest.TestCase):
 
 class Conteudo(unittest.TestCase):
     def test_paginas_e_artigos(self):
-        baixar = site_falso({f"{SITE}/sobre": "<html><head><title>Corretor | Quinto Imóveis</title></head><body><h1>Corretor</h1><p>Antônio Quinto, CRECI-RJ 040171, 17 anos de mercado.</p></body></html>"})
+        baixar = site_falso({f"{SITE}/sobre": "<html><head><title>Corretor | Quinto Imóveis</title></head><body><h1>Corretor</h1><p>Antônio Quinto, CRECI-RJ 040171, 18 anos de mercado.</p></body></html>"})
         p = g.ler_conteudo_do_site([], baixar, pausa=0, hoje="2026-11-10")
         por = {x["url"]: x for x in p}
         a = por[f"{SITE}/noticias/rua-otavio-carneiro-icarai-quanto-custa-um-apartamento-em-2026-30741"]
