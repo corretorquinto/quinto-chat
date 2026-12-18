@@ -292,6 +292,7 @@ Modelos (em `worker/wrangler.toml`): `OPENAI_MODELO` = `gpt-6-luna` (rápido, ra
 
 ## Histórico de versões
 
+- **3.0.1 (18/12/2026):** a lista de páginas úteis do agente não indica mais /financiamento e /correspondente, que estão fora do ar no site (caíam na página inicial). Para financiamento, o agente indica a calculadora.
 - **3.0 (29/11/2026) — super inteligente:**
   - **Site inteiro:** o gerador lê todas as páginas do mapa do site (artigos, bairros, catálogos, páginas institucionais) e guarda o texto completo no `site.json`, junto com as descrições inteiras dos anúncios. O chat busca em todo esse texto (`consultar_site`) e pode ler uma página inteira (`ler_pagina`), inclusive um artigo publicado depois da última atualização. Quando não encontra, diz que não achou no site e oferece o corretor Antônio Quinto.
   - **Raciocínio com ferramentas:** a conexão com a OpenAI passou para a Responses API. Se ela recusar, o chat responde pelo modo antigo, sem raciocínio, e não tenta de novo por 1 hora.
